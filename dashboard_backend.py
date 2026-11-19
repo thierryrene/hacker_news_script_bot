@@ -32,9 +32,10 @@ def _next_run():
 
 
 class DashboardBackend:
-    def __init__(self, allow_actions=False, path=None, timer=None, *, allow_settings=False):
+    def __init__(self, allow_actions=False, path=None, timer=None, *, allow_settings=False, gemini_only=False):
         self.allow_actions = allow_actions
         self.allow_settings = allow_settings or allow_actions
+        self.gemini_only = gemini_only
         self.path = path
         self.timer = timer or _next_run
 
@@ -105,15 +106,27 @@ class DashboardBackend:
     def list_jobs(self, limit=20):
         return self._read().list_jobs(limit=limit)
 
+    def _providers(self):
+        providers = {
+            key: {'label': value['label'], 'models': value['models']}
+            for key, value in settings.PROVIDERS.items()
+        }
+        if not self.gemini_only:
+            return providers
+        gemini = providers['gemini']
+        return {'gemini': {
+            'label': gemini['label'],
+            'models': [m for m in gemini['models'] if m['id'] in (
+                'gemini-2.5-flash', 'gemini-2.5-pro',
+            )],
+        }}
+
     def get_settings(self):
         store = self._read()
         stats = (store.latest_run_with_stats() or {}).get('stats') or {}
         return {
             'config': configuration(store, defaults=stats.get('active_config')),
-            'providers': {
-                key: {'label': value['label'], 'models': value['models']}
-                for key, value in settings.PROVIDERS.items()
-            },
+            'providers': self._providers(),
             'configured': stats.get('configured', {}),
         }
 
@@ -143,7 +156,11 @@ class DashboardBackend:
         elif action == 'settings':
             if not isinstance(args.get('config'), dict):
                 raise ValueError('Configuração inválida.')
-            sanitized['config'] = validated_config(args['config'])
+            config = validated_config(args['config'])
+            allowed = self._providers().get(config['llm_provider'], {}).get('models', [])
+            if config['llm_model'] not in {model['id'] for model in allowed}:
+                raise ValueError('Modelo indisponível neste painel.')
+            sanitized['config'] = config
         elif action != 'preview':
             raise ValueError('Ação inválida.')
         dedupe_key = f'{action}:{actor}:{request_id}' if request_id else None

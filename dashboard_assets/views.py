@@ -326,6 +326,7 @@ def settings_view(data, token, allow_actions):
             value = f'{key}|{model["id"]}'
             models.append(f'<option value="{e(value)}"{" selected" if value == active else ""}>{e(model["label"])}</option>')
         options.append(f'<optgroup label="{e(provider["label"])}">{"".join(models)}</optgroup>')
+    model_label = "Modelo Gemini" if list(providers) == ["gemini"] else "Provedor e modelo"
     channels = "".join(
         f'<label class="checkbox"><input type="checkbox" name="{key}_enabled"'
         f'{" checked" if config.get(f"{key}_enabled") is True else ""}>{label}</label>'
@@ -336,7 +337,7 @@ def settings_view(data, token, allow_actions):
 <input type="hidden" name="csrf" value="{e(token) if allow_actions else ''}">
 <input type="hidden" name="request_id" value="{secrets.token_hex(16)}">
 <fieldset class="stack"{"" if allow_actions else " disabled"}>
-<label>Provedor e modelo<select name="model" required>{"".join(options)}</select></label>
+<label>{model_label}<select name="model" required>{"".join(options)}</select></label>
 <label>Notícias com pontuação acima de<input name="min_score" type="number" min="0" max="10000" value="{number(config.get("min_score"))}" required></label>
 <label>Máximo de notícias<input name="max_posts" type="number" min="1" max="15" value="{number(config.get("max_posts"))}" required></label>
 {channels}
