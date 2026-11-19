@@ -113,13 +113,7 @@ class DashboardBackend:
         }
         if not self.gemini_only:
             return providers
-        gemini = providers['gemini']
-        return {'gemini': {
-            'label': gemini['label'],
-            'models': [m for m in gemini['models'] if m['id'] in (
-                'gemini-2.5-flash', 'gemini-2.5-pro',
-            )],
-        }}
+        return {'gemini': providers['gemini']}
 
     def get_settings(self):
         store = self._read()
