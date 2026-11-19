@@ -12,9 +12,10 @@ import os
 import json
 import sqlite3
 import hashlib
+import tempfile
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'cache.db')
-DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
+DATA_DIR = os.environ.get('HN_DATA_DIR') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
+DB_PATH = os.path.join(DATA_DIR, 'cache.db')
 LAST_RUN_PATH = os.path.join(DATA_DIR, 'last_run.json')
 
 
@@ -193,6 +194,15 @@ def load_last_run_post_ids():
 
 
 def save_last_run(post_ids):
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(LAST_RUN_PATH, 'w', encoding='utf-8') as fh:
-        json.dump({'post_ids': list(post_ids)}, fh, ensure_ascii=False)
+    directory = os.path.dirname(os.path.abspath(LAST_RUN_PATH))
+    os.makedirs(directory, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory, delete=False) as fh:
+        temporary = fh.name
+        try:
+            json.dump({'post_ids': list(post_ids)}, fh, ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+            os.replace(temporary, LAST_RUN_PATH)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)

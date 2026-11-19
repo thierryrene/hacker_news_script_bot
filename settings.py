@@ -5,7 +5,7 @@ import os
 from copy import deepcopy
 from datetime import datetime, timezone
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
+DATA_DIR = os.environ.get('HN_DATA_DIR') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
 SETTINGS_PATH = os.path.join(DATA_DIR, 'settings.json')
 
 DEFAULTS = {

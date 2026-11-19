@@ -126,3 +126,7 @@ O provedor e modelo ativos ficam em `data/settings.json` (alterável via `/menu`
 
 ---
 *Desenvolvido para facilitar sua leitura diária de notícias tech!*
+
+## Painel local
+
+O HN FastDigest pode guardar edições e resultados de entrega em uma base operacional separada do cache. O painel local permite consultar a edição do dia, histórico, leitura semanal e fila. Leia o [plano de melhorias](docs/plano-melhorias.md) e o [guia de instalação e operação](docs/operacao-painel.md).

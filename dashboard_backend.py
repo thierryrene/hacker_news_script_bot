@@ -1,0 +1,147 @@
+"""Interface local e restrita para o painel. Nenhuma chamada aos canais."""
+
+from datetime import datetime, timezone
+import os
+import re
+import subprocess
+
+import settings
+from operations import Store
+from runtime_config import CHANNELS, configuration, validated_config
+
+
+def _next_run():
+    try:
+        result = subprocess.run(
+            ['systemctl', 'show', 'hacker-news-summary.timer', '-p', 'NextElapseUSecRealtime', '--value'],
+            capture_output=True, text=True, timeout=2, check=False,
+            env={**os.environ, 'LC_ALL': 'C', 'TZ': 'UTC'},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = result.stdout.strip()
+    if result.returncode != 0:
+        return None
+    try:
+        return datetime.strptime(value, '%a %Y-%m-%d %H:%M:%S %Z').replace(
+            tzinfo=timezone.utc
+        ).isoformat()
+    except ValueError:
+        return None
+
+
+class DashboardBackend:
+    def __init__(self, allow_actions=False, path=None, timer=None):
+        self.allow_actions = allow_actions
+        self.path = path
+        self.timer = timer or _next_run
+
+    def _read(self):
+        return Store(self.path, readonly=True)
+
+    def overview(self):
+        store = self._read()
+        run = store.latest_run()
+        editions = store.list_editions(limit=50)
+        stats = (store.latest_run_with_stats() or {}).get('stats') or {}
+        cfg = configuration(store, defaults=stats.get('active_config'))
+        configured = stats.get('configured', {})
+        channels = {}
+        deliveries = store.latest_deliveries()
+        for channel, label in (('telegram', 'Telegram'), ('whatsapp', 'WhatsApp')):
+            latest = [
+                row for row in deliveries if row['channel'] == channel
+            ]
+            statuses = [row['status'] for row in latest]
+            accepted = statuses.count('accepted')
+            if not cfg[channel + '_enabled']:
+                status = 'disabled'
+            elif configured.get(channel) is False:
+                status = 'unconfigured'
+            elif 'uncertain' in statuses or 'sending' in statuses:
+                status = 'uncertain'
+            elif statuses and accepted == len(statuses):
+                status = 'accepted'
+            elif accepted:
+                status = 'partial'
+            elif 'failed' in statuses:
+                status = 'failed'
+            elif statuses:
+                status = 'pending'
+            else:
+                status = 'not_run'
+            channels[channel] = {
+                'status': status, 'label': label, 'accepted': accepted, 'total': len(statuses),
+                'last_at': max((r.get('updated_at') or '' for r in latest), default=None),
+                'error': next((r['error'] for r in latest if r.get('error')), None),
+            }
+        return {
+            'latest_run': run,
+            'latest_edition': editions[0] if editions else None,
+            'next_run': self.timer(),
+            'channels': channels,
+            'jobs': store.list_jobs(limit=5),
+        }
+
+    def list_editions(self, **filters):
+        return self._read().list_editions(**filters)
+
+    def get_edition(self, edition_id):
+        store = self._read()
+        edition = store.get_edition(int(edition_id))
+        if edition:
+            edition['deliveries'] = [
+                {key: value for key, value in row.items() if key != 'payload'}
+                for row in store.list_deliveries(edition['id'])
+            ]
+            edition['run'] = store.get_run(edition['run_id'])
+        return edition
+
+    def list_jobs(self, limit=20):
+        return self._read().list_jobs(limit=limit)
+
+    def get_settings(self):
+        store = self._read()
+        stats = (store.latest_run_with_stats() or {}).get('stats') or {}
+        return {
+            'config': configuration(store, defaults=stats.get('active_config')),
+            'providers': {
+                key: {'label': value['label'], 'models': value['models']}
+                for key, value in settings.PROVIDERS.items()
+            },
+            'configured': stats.get('configured', {}),
+        }
+
+    def submit(self, action, actor, args):
+        if not self.allow_actions:
+            raise PermissionError('O painel está em modo de leitura.')
+        request_id = str(args.get('request_id', ''))
+        if request_id and not re.fullmatch(r'[A-Za-z0-9_-]{8,80}', request_id):
+            raise ValueError('Identificador de solicitação inválido.')
+        sanitized = {}
+        if action in ('publish', 'retry'):
+            try:
+                edition_id = int(args['edition_id'])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError('Edição inválida.') from error
+            edition = self.get_edition(edition_id)
+            if not edition:
+                raise ValueError('Edição não encontrada.')
+            sanitized['edition_id'] = edition_id
+            if action == 'publish' and not edition['status'].startswith('draft'):
+                raise ValueError('Esta edição já foi publicada ou enviada para publicação.')
+            if action == 'retry':
+                channel = args.get('channel')
+                if channel not in CHANNELS:
+                    raise ValueError('Canal inválido.')
+                sanitized['channel'] = channel
+        elif action == 'settings':
+            if not isinstance(args.get('config'), dict):
+                raise ValueError('Configuração inválida.')
+            sanitized['config'] = validated_config(args['config'])
+        elif action != 'preview':
+            raise ValueError('Ação inválida.')
+        dedupe_key = f'{action}:{actor}:{request_id}' if request_id else None
+        if action == 'publish':
+            dedupe_key = f'publish:{sanitized["edition_id"]}'
+        return Store(self.path).enqueue(action, actor, sanitized, dedupe_key=dedupe_key)

@@ -9,3 +9,6 @@ venv/
 data/*.db
 data/last_run.json
 data/*.sqlite
+
+data/*.db-*
+data/*.db.lock

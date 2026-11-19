@@ -4,24 +4,29 @@ import requests
 import time
 
 
-def _api(token, method, payload=None):
+def _api(token, method, payload=None, *, safe_send=False):
     url = f'https://api.telegram.org/bot{token}/{method}'
+    retriable = (429,) if safe_send else (429, 500, 502, 503, 504)
     for attempt in range(4):
-        resp = requests.post(url, json=payload or {}, timeout=30)
-        if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+        timeout = max(5, (payload or {}).get('timeout', 0) + 5) if method == 'getUpdates' else 30
+        resp = requests.post(url, json=payload or {}, timeout=timeout, allow_redirects=False)
+        if resp.status_code in retriable and attempt < 3:
             delay = 2 ** (attempt + 1)
             if resp.status_code == 429:
-                delay = resp.json().get('parameters', {}).get('retry_after', delay)
+                try:
+                    delay = float(resp.json().get('parameters', {}).get('retry_after', delay))
+                except (AttributeError, TypeError, ValueError):
+                    pass
             time.sleep(min(max(float(delay), 1), 120))
             continue
         resp.raise_for_status()
         result = resp.json()
         if not result.get('ok'):
-            raise RuntimeError(f"Telegram: {result.get('description', 'resposta sem sucesso')}")
+            raise RuntimeError('Telegram: resposta sem confirmação do envio.')
         return result
 
 
-def send_message(token, chat_id, text, parse_mode='HTML', disable_web_page_preview=True, reply_markup=None):
+def send_message(token, chat_id, text, parse_mode='HTML', disable_web_page_preview=True, reply_markup=None, *, safe_send=False):
     payload = {
         'chat_id': chat_id,
         'text': text,
@@ -30,12 +35,8 @@ def send_message(token, chat_id, text, parse_mode='HTML', disable_web_page_previ
     }
     if reply_markup is not None:
         payload['reply_markup'] = reply_markup
-    try:
-        return _api(token, 'sendMessage', payload)
-    except requests.RequestException as error:
-        body = getattr(error.response, 'text', None) if error.response is not None else None
-        print(f'❌ Erro Telegram API: {body or error}')
-        raise
+    post_options = {'safe_send': True} if safe_send else {}
+    return _api(token, 'sendMessage', payload, **post_options)
 
 
 def edit_message(token, chat_id, message_id, text, parse_mode='HTML', reply_markup=None):

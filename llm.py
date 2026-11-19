@@ -10,10 +10,23 @@ import requests
 import settings as app_settings
 
 
+class LLMConfigurationError(RuntimeError):
+    """Falha permanente na configuração ou no acesso ao provedor."""
+
+
+def _json_schema(value):
+    if isinstance(value, dict):
+        return {key: val.lower() if key == 'type' else _json_schema(val)
+                for key, val in value.items()}
+    if isinstance(value, list):
+        return [_json_schema(entry) for entry in value]
+    return value
+
+
 def _schema_prompt_suffix(schema):
     return (
         '\n\nResponda APENAS com JSON válido, sem markdown, sem texto extra. '
-        f'Siga estritamente este schema:\n{json.dumps(schema, ensure_ascii=False)}'
+        f'Siga estritamente este schema:\n{json.dumps(_json_schema(schema), ensure_ascii=False)}'
     )
 
 
@@ -26,17 +39,16 @@ def _strip_json_fences(text):
 
 
 def _generate_gemini(prompt, schema, model):
-    from google.genai import types
-
-    api_key = os.environ.get('GEMINI_API_KEY', '').strip()
-    if not api_key:
-        raise RuntimeError('GEMINI_API_KEY não configurada.')
-
-    from google import genai
+    try:
+        from google import genai
+        from google.genai import types
+    except ImportError as err:
+        raise LLMConfigurationError('SDK do Gemini indisponível.') from err
+    api_key = _api_key('GEMINI_API_KEY')
     # O modo JSON com schema exige v1beta; não depender do default do SDK.
     client = genai.Client(
         api_key=api_key,
-        http_options=types.HttpOptions(api_version='v1beta'),
+        http_options=types.HttpOptions(api_version='v1beta', timeout=120_000),
     )
     response = client.models.generate_content(
         model=model,
@@ -81,9 +93,7 @@ def _generate_openai_compatible(prompt, schema, model, api_key, base_url, extra_
 
 
 def _generate_openrouter(prompt, schema, model):
-    api_key = os.environ.get('OPENROUTER_API_KEY', '').strip()
-    if not api_key:
-        raise RuntimeError('OPENROUTER_API_KEY não configurada.')
+    api_key = _api_key('OPENROUTER_API_KEY')
     return _generate_openai_compatible(
         prompt,
         schema,
@@ -98,18 +108,14 @@ def _generate_openrouter(prompt, schema, model):
 
 
 def _generate_openai(prompt, schema, model):
-    api_key = os.environ.get('OPENAI_API_KEY', '').strip()
-    if not api_key:
-        raise RuntimeError('OPENAI_API_KEY não configurada.')
+    api_key = _api_key('OPENAI_API_KEY')
     return _generate_openai_compatible(
         prompt, schema, model, api_key, 'https://api.openai.com/v1',
     )
 
 
 def _generate_anthropic(prompt, schema, model):
-    api_key = os.environ.get('ANTHROPIC_API_KEY', '').strip()
-    if not api_key:
-        raise RuntimeError('ANTHROPIC_API_KEY não configurada.')
+    api_key = _api_key('ANTHROPIC_API_KEY')
 
     resp = requests.post(
         'https://api.anthropic.com/v1/messages',
@@ -144,20 +150,42 @@ _GENERATORS = {
 }
 
 
+def _api_key(name):
+    key = os.environ.get(name, '').strip()
+    if not key:
+        raise LLMConfigurationError(f'Variável {name} não configurada.')
+    return key
+
+
+def _resolve_model(provider, model):
+    if not provider or not model:
+        cfg = app_settings.load_settings()
+        provider = provider or cfg['llm_provider']
+        model = model or cfg['llm_model']
+    if provider not in _GENERATORS:
+        raise LLMConfigurationError('Provedor de LLM não suportado.')
+    return provider, model
+
+
 def generate_raw(prompt, schema, provider=None, model=None):
-    cfg = app_settings.load_settings()
-    provider = provider or cfg['llm_provider']
-    model = model or cfg['llm_model']
-    generator = _GENERATORS.get(provider)
-    if not generator:
-        raise ValueError(f'Provedor não suportado: {provider}')
+    provider, model = _resolve_model(provider, model)
     ok, err = app_settings.validate_provider_api_key(provider)
     if not ok:
-        raise RuntimeError(err)
-    return generator(prompt, schema, model)
+        raise LLMConfigurationError(err)
+    return _GENERATORS[provider](prompt, schema, model)
+
+
+def _http_status(err):
+    if isinstance(err, requests.HTTPError):
+        return getattr(err.response, 'status_code', None)
+    return getattr(err, 'code', None)  # O SDK Gemini usa APIError.code.
 
 
 def call_llm_json(prompt, schema, retries=3, base_delay_s=1.0, _generate_fn=None, provider=None, model=None):
+    if retries < 1:
+        raise ValueError('Ao menos uma tentativa é necessária.')
+    if _generate_fn is None:
+        provider, model = _resolve_model(provider, model)
     generate = _generate_fn or (lambda p, s: generate_raw(p, s, provider=provider, model=model))
     last_err = None
     for attempt in range(1, retries + 1):
@@ -167,9 +195,13 @@ def call_llm_json(prompt, schema, retries=3, base_delay_s=1.0, _generate_fn=None
                 return json.loads(text)
             except json.JSONDecodeError as parse_err:
                 raise ValueError(f'Resposta não-JSON do LLM: {parse_err}')
+        except LLMConfigurationError:
+            raise
         except Exception as err:
+            status = _http_status(err)
+            if isinstance(status, int) and 400 <= status < 500 and status not in (408, 409, 425, 429):
+                raise LLMConfigurationError(f'Provedor recusou a requisição (HTTP {status}).') from None
             last_err = err
-            print(f'⚠️ LLM tentativa {attempt}/{retries} falhou: {err}')
             if attempt < retries:
                 time.sleep(base_delay_s * 2 ** (attempt - 1))
     raise last_err

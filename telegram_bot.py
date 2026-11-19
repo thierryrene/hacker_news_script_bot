@@ -33,7 +33,7 @@ def run_polling():
             print('\n👋 Bot encerrado.')
             break
         except Exception as err:
-            print(f'⚠️ Erro no polling: {err}')
+            print(f'⚠️ Erro no polling ({type(err).__name__}).')
             time.sleep(3)
 
 

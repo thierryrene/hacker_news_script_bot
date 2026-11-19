@@ -5,6 +5,8 @@ import threading
 
 import settings as app_settings
 import telegram
+from operations import BusyError, Store
+from runtime_config import configuration, connection_flags
 
 
 def _btn(text, callback_data):
@@ -13,6 +15,16 @@ def _btn(text, callback_data):
 
 def _keyboard(rows):
     return {'inline_keyboard': rows}
+
+
+def _config():
+    return configuration(Store(readonly=True))
+
+
+def _labels(config):
+    provider = app_settings.PROVIDERS[config['llm_provider']]
+    model = next((m['label'] for m in provider['models'] if m['id'] == config['llm_model']), config['llm_model'])
+    return f'{provider["emoji"]} {provider["label"]}', model
 
 
 def main_menu_markup():
@@ -40,7 +52,7 @@ def models_markup(provider_id):
         return main_menu_markup()
 
     rows = []
-    current = app_settings.load_settings()
+    current = _config()
     for model in provider['models']:
         prefix = '✅ ' if (
             current['llm_provider'] == provider_id and current['llm_model'] == model['id']
@@ -54,7 +66,7 @@ def models_markup(provider_id):
 
 
 def main_menu_text():
-    provider_label, model_label = app_settings.current_llm_summary()
+    provider_label, model_label = _labels(_config())
     return (
         '<b>⚙️ Configurações — HN FastDigest</b>\n\n'
         f'Modelo atual: <b>{provider_label}</b>\n'
@@ -82,8 +94,8 @@ def models_text(provider_id):
 
 
 def status_text():
-    cfg = app_settings.load_settings()
-    provider_label, model_label = app_settings.current_llm_summary()
+    cfg = _config()
+    provider_label, model_label = _labels(cfg)
     ok, err = app_settings.validate_provider_api_key(cfg['llm_provider'])
     key_status = '✅ configurada' if ok else f'❌ {err}'
 
@@ -106,7 +118,7 @@ def is_authorized(chat_id, user_id):
         for item in os.environ.get('TELEGRAM_ADMIN_IDS', '').split(',')
         if item.strip()
     }
-    if allowed_chat and str(chat_id) == allowed_chat:
+    if allowed_chat and not allowed_chat.startswith(('-', '@')) and str(chat_id) == allowed_chat:
         return True
     if admin_ids and str(user_id) in admin_ids:
         return True
@@ -164,11 +176,22 @@ def handle_callback(token, callback_query):
     if data.startswith('s:'):
         _, provider_id, model_id = data.split(':', 2)
         try:
-            app_settings.set_llm(provider_id, model_id, updated_by=user_id)
+            provider = app_settings.PROVIDERS.get(provider_id)
+            if not provider or model_id not in {m['id'] for m in provider['models']}:
+                raise ValueError('Provedor ou modelo inválido.')
+            if not connection_flags()[provider_id]:
+                raise ValueError('Credencial do provedor não configurada.')
+            store = Store()
+            with store.lock():
+                store.save_config({**configuration(store), 'llm_provider': provider_id, 'llm_model': model_id},
+                                  f'telegram:{user_id}')
+        except BusyError:
+            telegram.answer_callback(token, callback_id, 'Aguarde o digest em andamento.', show_alert=True)
+            return
         except ValueError as err:
             telegram.answer_callback(token, callback_id, str(err), show_alert=True)
             return
-        provider_label, model_label = app_settings.current_llm_summary()
+        provider_label, model_label = _labels(_config())
         telegram.edit_message(
             token, chat_id, message_id,
             (
@@ -187,7 +210,7 @@ def handle_callback(token, callback_query):
 
     if data == 'a:run':
         telegram.answer_callback(token, callback_id, 'Gerando digest…')
-        threading.Thread(target=_run_digest_async, args=(token, chat_id), daemon=True).start()
+        threading.Thread(target=_run_digest_async, args=(token, chat_id, user_id), daemon=True).start()
         return
 
     telegram.answer_callback(token, callback_id)
@@ -216,10 +239,17 @@ def handle_message(token, message):
     send_menu(token, chat_id)
 
 
-def _run_digest_async(token, chat_id):
+def _run_digest_async(token, chat_id, user_id):
     try:
         import hn_summary
-        hn_summary.main()
-        telegram.send_message(token, chat_id, '✅ Digest enviado com sucesso!')
+        result = hn_summary.main(origin='telegram', actor=f'telegram:{user_id}')
+        status = result['status']
+        if status in ('completed', 'degraded'):
+            text = '✅ Digest enviado.' if status == 'completed' else '✅ Digest enviado com conteúdo incompleto.'
+        elif status == 'empty':
+            text = 'Nenhum post atingiu a nota mínima.'
+        else:
+            text = f'Resultado: {status}. {result.get("error") or ""}'
+        telegram.send_message(token, chat_id, text, parse_mode=None)
     except Exception as err:
-        telegram.send_message(token, chat_id, f'❌ Erro ao gerar digest: {err}')
+        print(f'Erro ao executar pelo Telegram ({type(err).__name__}).')

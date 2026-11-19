@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import settings
+from operations import Store
 import telegram_menu
 
 
@@ -14,8 +15,12 @@ class TelegramMenuTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._orig_path = settings.SETTINGS_PATH
         settings.SETTINGS_PATH = os.path.join(self._tmp.name, 'settings.json')
-        os.environ['TELEGRAM_CHAT_ID'] = '100'
-        os.environ['TELEGRAM_ADMIN_IDS'] = '200,300'
+        env = patch.dict(os.environ, {
+            'TELEGRAM_CHAT_ID': '100', 'TELEGRAM_ADMIN_IDS': '200,300', 'ANTHROPIC_API_KEY': 'fake',
+            'HN_OPERATIONS_DB': os.path.join(self._tmp.name, 'operations.db'),
+        })
+        env.start()
+        self.addCleanup(env.stop)
 
     def tearDown(self):
         settings.SETTINGS_PATH = self._orig_path
@@ -42,7 +47,7 @@ class TelegramMenuTests(unittest.TestCase):
         telegram_menu.handle_callback('token', callback)
         mock_edit.assert_called_once()
         mock_answer.assert_called_once()
-        cfg = settings.load_settings()
+        cfg = Store(readonly=True).get_config()
         self.assertEqual(cfg['llm_provider'], 'anthropic')
         self.assertEqual(cfg['llm_model'], 'claude-3-5-haiku-20241022')
 
