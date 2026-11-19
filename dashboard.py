@@ -177,7 +177,7 @@ def _valid_edition_id(value):
     return EDITION_ID.fullmatch(value) and int(value) <= 2**63 - 1
 
 
-def _read(backend, path, query, csrf, allow_actions):
+def _read(backend, path, query, csrf, allow_actions, allow_settings):
     if path == "/":
         allowed = {str(days): days for days in REPORT_WINDOWS}
         selection = _params(query, 6).get("dias", "7")
@@ -195,7 +195,7 @@ def _read(backend, path, query, csrf, allow_actions):
                                         date_to=today.isoformat(), limit=50)
         return "Leitura semanal", weekly_view(backend, records)
     if path == "/configuracao":
-        return "Configuração", settings_view(backend.get_settings(), csrf, allow_actions)
+        return "Configuração", settings_view(backend.get_settings(), csrf, allow_settings)
     if path == "/jobs":
         submitted = _params(query, 4).get("submitted", "")
         return "Fila", jobs_view(backend.list_jobs(), submitted)
@@ -208,7 +208,7 @@ def _read(backend, path, query, csrf, allow_actions):
     raise HttpError(404, "Página não encontrada.")
 
 
-def create_app(backend=None, *, username=None, password=None, allow_actions=None):
+def create_app(backend=None, *, username=None, password=None, allow_actions=None, allow_settings=False):
     """Return a WSGI app with required HTTP Basic authentication."""
     if username is None:
         username = os.environ.get("HN_DASHBOARD_USER", "admin")
@@ -218,10 +218,11 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
         raise ValueError("Configure HN_DASHBOARD_USER e HN_DASHBOARD_PASSWORD.")
     if allow_actions is None:
         allow_actions = os.environ.get("HN_DASHBOARD_ACTIONS") == "1"
+    allow_settings = allow_settings or allow_actions
     if backend is None:
         from dashboard_backend import DashboardBackend
 
-        backend = DashboardBackend(allow_actions=allow_actions)
+        backend = DashboardBackend(allow_actions=allow_actions, allow_settings=allow_settings)
     expected = f"{username}:{password}".encode("utf-8")
     csrf = secrets.token_urlsafe(32)
     style = STYLE.read_bytes()
@@ -243,31 +244,32 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                 headers.append(("WWW-Authenticate", 'Basic realm="HN FastDigest", charset="UTF-8"'))
                 raise HttpError(401, "Entre com as credenciais do painel.")
             if method == "POST" and path in ("/acao/preview", "/acao/publish", "/acao/retry", "/acao/settings"):
-                if not allow_actions:
+                action = path.removeprefix("/acao/")
+                if not (allow_settings if action == "settings" else allow_actions):
                     raise HttpError(403, "O painel está em modo leitura.")
                 _check_origin(env)
                 form = _form(env)
                 if not secrets.compare_digest(form.get("csrf", "").encode("utf-8"), csrf.encode("ascii")):
                     raise HttpError(403, "Abra o formulário novamente para concluir a ação.")
-                location = _mutation(backend, path.removeprefix("/acao/"), form, username)
+                location = _mutation(backend, action, form, username)
                 code, body = 303, b""
                 headers.append(("Location", location))
             elif method in ("GET", "HEAD"):
                 if path == "/painel.css":
                     content_type, body = "text/css; charset=utf-8", style
                 else:
-                    title, content = _read(backend, path, env.get("QUERY_STRING", ""), csrf, allow_actions)
-                    body = page(title, content, path, allow_actions).encode("utf-8")
+                    title, content = _read(backend, path, env.get("QUERY_STRING", ""), csrf, allow_actions, allow_settings)
+                    body = page(title, content, path, allow_actions, allow_settings).encode("utf-8")
             else:
                 headers.append(("Allow", "GET, HEAD, POST"))
                 raise HttpError(405, "Método indisponível nesta página.")
         except HttpError as error:
             code = error.status
-            body = page(f"Erro {code}", f"<p>{escape(str(error))}</p>", path, allow_actions).encode("utf-8")
+            body = page(f"Erro {code}", f"<p>{escape(str(error))}</p>", path, allow_actions, allow_settings).encode("utf-8")
         except Exception:
             code = 500
             body = page("Painel indisponível", "<p>Não foi possível carregar os dados ou concluir a ação.</p>",
-                        path, allow_actions).encode("utf-8")
+                        path, allow_actions, allow_settings).encode("utf-8")
 
         if content_type.startswith('text/html') and body:
             body = body.replace(b'<link rel="stylesheet" href="/painel.css">', stylesheet + TAILWIND_SCRIPT, 1)

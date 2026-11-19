@@ -32,8 +32,9 @@ def _next_run():
 
 
 class DashboardBackend:
-    def __init__(self, allow_actions=False, path=None, timer=None):
+    def __init__(self, allow_actions=False, path=None, timer=None, *, allow_settings=False):
         self.allow_actions = allow_actions
+        self.allow_settings = allow_settings or allow_actions
         self.path = path
         self.timer = timer or _next_run
 
@@ -117,7 +118,7 @@ class DashboardBackend:
         }
 
     def submit(self, action, actor, args):
-        if not self.allow_actions:
+        if not (self.allow_settings if action == "settings" else self.allow_actions):
             raise PermissionError('O painel está em modo de leitura.')
         request_id = str(args.get('request_id', ''))
         if request_id and not re.fullmatch(r'[A-Za-z0-9_-]{8,80}', request_id):

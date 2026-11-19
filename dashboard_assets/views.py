@@ -85,12 +85,12 @@ def action_form(action, token, label, **fields):
     return f'<form method="post" action="/acao/{action}">{hidden}<button>{e(label)}</button></form>'
 
 
-def page(title, content, path, allow_actions):
+def page(title, content, path, allow_actions, allow_settings=False):
     links = (("/", "Visão geral"), ("/historico", "Histórico"), ("/semanal", "Semanal"),
              ("/configuracao", "Configuração"), ("/jobs", "Fila"))
     nav = "".join(f'<a href="{href}"{" aria-current=page" if href == path else ""}>{label}</a>'
                   for href, label in links)
-    mode = "Ações habilitadas" if allow_actions else "Modo leitura"
+    mode = "Ações habilitadas" if allow_actions else "Configuração editável" if allow_settings else "Modo leitura"
     return f"""<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{e(title)} · HN FastDigest</title><link rel="stylesheet" href="/painel.css"></head>

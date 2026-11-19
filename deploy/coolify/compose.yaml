@@ -9,5 +9,5 @@ services:
     security_opt: ["no-new-privileges:true"]
     expose: ["8796"]
     volumes:
-      - /var/lib/hacker-news-ops:/state:ro
+      - /var/lib/hacker-news-ops:/state:rw
       - /etc/hacker-news/coolify-dashboard.env:/run/hn-dashboard.env:ro

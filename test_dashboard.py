@@ -166,6 +166,15 @@ class DashboardTest(unittest.TestCase):
         rendered = re.findall(r"<pre><code>(.*?)</code></pre>", detail, flags=re.DOTALL)
         self.assertEqual([unescape(text) for text in rendered], telegram + whatsapp)
 
+    def test_configuration_can_be_enabled_without_delivery_actions(self):
+        self.app = validator(create_app(self.backend, username='alice', password='local-pass',
+                                        allow_actions=False, allow_settings=True))
+        fields = {**self.fields('/configuracao', 'settings'), 'min_score': '60',
+                  'max_posts': '12', 'telegram_enabled': 'on', 'model': 'gemini|m'}
+        self.assertEqual(self.request('/acao/settings', method='POST', fields=fields)['status'], 303)
+        self.assertEqual(self.backend.calls[-1][2]['config']['min_score'], 60)
+        self.assertEqual(self.request('/acao/preview', method='POST')['status'], 403)
+
     def test_action_requires_post_auth_csrf_and_valid_origin(self):
         self.app = self._create(allow_actions=True)
         fields = self.fields('/', 'preview')

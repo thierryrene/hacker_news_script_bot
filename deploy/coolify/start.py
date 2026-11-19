@@ -19,9 +19,9 @@ def scheduled_time():
 
 
 credentials = dotenv_values('/run/hn-dashboard.env')
-app = create_app(DashboardBackend(path='/state/operations.db', timer=scheduled_time),
+app = create_app(DashboardBackend(path='/state/operations.db', timer=scheduled_time, allow_settings=True),
                  username=credentials['HN_DASHBOARD_USER'],
-                 password=credentials['HN_DASHBOARD_PASSWORD'], allow_actions=False)
+                 password=credentials['HN_DASHBOARD_PASSWORD'], allow_actions=False, allow_settings=True)
 
 with make_server('0.0.0.0', 8796, app, handler_class=QuietRequestHandler) as server:
     server.serve_forever()
