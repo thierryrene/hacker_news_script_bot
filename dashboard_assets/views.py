@@ -93,11 +93,11 @@ def page(title, content, path, allow_actions):
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{e(title)} · HN FastDigest</title><link rel="stylesheet" href="/painel.css"></head>
 <body><a class="skip" href="#main">Ir para o conteúdo</a>
-<header class="masthead"><div class="wrap bar">
-<a href="/" class="brand"><span aria-hidden="true">HN</span> FastDigest</a>
-<nav aria-label="Navegação principal">{nav}</nav><small class="mode">{mode}</small>
+<header class="masthead border-b-orange-200! shadow-sm!"><div class="wrap bar max-w-6xl! gap-y-3!">
+<a href="/" class="brand text-lg! tracking-tight!"><span aria-hidden="true">HN</span> FastDigest</a>
+<nav aria-label="Navegação principal">{nav}</nav><small class="mode rounded-full bg-slate-100 px-3 py-1 font-medium text-slate-700!">{mode}</small>
 </div></header>
-<main class="wrap" id="main"><h1>{e(title)}</h1>{content}</main>
+<main class="wrap max-w-6xl!" id="main"><h1 class="text-slate-950 tracking-tight! font-bold!">{e(title)}</h1>{content}</main>
 </body></html>"""
 
 
@@ -158,14 +158,14 @@ def home_view(overview, token, allow_actions):
         if type(channel.get("total")) is int and channel["total"]:
             parts = f"<dt>Partes aceitas</dt><dd>{number(channel.get('accepted'))} de {number(channel['total'])}</dd>"
         note = _delivery_note(key, channel.get("status"), channel.get("error"))
-        cards.append(f"""<article class="card"><h3>{label}</h3><p>{badge(channel.get("status"))}</p>
+        cards.append(f"""<article class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h3>{label}</h3><p>{badge(channel.get("status"))}</p>
 <dl class="facts"><dt>Último resultado</dt><dd>{when(channel.get("last_at"))}</dd>{parts}</dl>
 {f'<p class="muted">{e(note)}</p>' if note else ''}</article>""")
     preview = action_form("preview", token, ACTIONS["preview"]) if allow_actions else ""
-    return f"""<div class="strip"><p><strong>Próximo horário</strong> {when(overview.get("next_run"))}</p>{preview}</div>
-<div class="grid"><section class="card"><h2>Última execução</h2>{_run_summary(overview.get("latest_run"))}</section>
-<section class="card"><h2>Última edição</h2>{recent}</section></div>
-<section><h2>Entregas por canal</h2><div class="grid">{"".join(cards)}</div></section>"""
+    return f"""<div class="strip rounded-xl border! border-orange-200! bg-orange-50 px-4! py-3!"><p><strong>Próximo horário</strong> {when(overview.get("next_run"))}</p>{preview}</div>
+<div class="grid grid-cols-1! gap-4! md:grid-cols-2!"><section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Última execução</h2>{_run_summary(overview.get("latest_run"))}</section>
+<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Última edição</h2>{recent}</section></div>
+<section><h2>Entregas por canal</h2><div class="grid grid-cols-1! gap-4! md:grid-cols-2!">{"".join(cards)}</div></section>"""
 
 
 def history_view(editions, filters):
@@ -183,11 +183,11 @@ def history_view(editions, filters):
         rows = "".join(f"""<tr><td><a href="{edition_href(edition)}">{when(edition.get("created_at"))}</a></td>
 <td>{badge(edition.get("status"))}</td>
 <td>{e(edition.get("model") or "—")}</td></tr>""" for edition in editions)
-        table = (f'<div class="table"><table><thead><tr><th scope="col">Edição (Brasília)</th>'
+        table = (f'<div class="table rounded-xl! border-slate-200! shadow-sm!"><table><thead><tr><th scope="col">Edição (Brasília)</th>'
                  f'<th scope="col">Estado</th><th scope="col">Modelo</th></tr></thead><tbody>{rows}</tbody></table></div>')
     else:
         table = '<p class="card muted">Nenhuma edição encontrada.</p>'
-    return f"""<form class="filters card" method="get" action="/historico">
+    return f"""<form class="filters card rounded-xl! border-slate-200! shadow-sm!" method="get" action="/historico">
 {fields}<button>Filtrar</button><a href="/historico">Limpar</a></form>{table}"""
 
 
@@ -220,7 +220,7 @@ def _article(item, source=None):
     if comment.get("summary"):
         tone = f' · {e(comment["tone"])}' if comment.get("tone") else ""
         conversation = f'<div class="conversation"><strong>Comunidade{tone}</strong><p>{e(comment["summary"])}</p></div>'
-    return f"""<article class="card story"><div class="meta">{rank}{score}{new}{tags}</div>
+    return f"""<article class="card story min-w-0 rounded-xl! border-slate-200! shadow-sm!"><div class="meta">{rank}{score}{new}{tags}</div>
 <h3>{e(post.get("title") or "Sem título")}</h3>
 <p>{e(summary.get("tldr") or "Resumo indisponível.")}</p>{conversation}
 <div class="meta">{"".join(links)}</div></article>"""
@@ -271,7 +271,7 @@ def detail_view(edition, token, allow_actions):
             note_html = f'<p class="muted">{e(note)}</p>' if note else ""
             rows.append(f"""<tr><td>{number(part.get("part"))}</td>
 <td>{badge(part.get("status"))}{note_html}</td><td>{number(part.get("attempts"))}</td></tr>""")
-        deliveries.append(f"""<article class="card"><h3>{label}</h3><div class="table">
+        deliveries.append(f"""<article class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h3>{label}</h3><div class="table rounded-xl! border-slate-200! shadow-sm!">
 <table><thead><tr><th scope="col">Parte</th><th scope="col">Estado</th><th scope="col">Tentativas</th></tr></thead>
 <tbody>{"".join(rows)}</tbody></table></div></article>""")
     if not deliveries:
@@ -281,13 +281,13 @@ def detail_view(edition, token, allow_actions):
     if type(novelty.get("new")) is int and type(novelty.get("returning")) is int:
         novelty_text = f'<p>{number(novelty["new"])} novas · {number(novelty["returning"])} de edições anteriores</p>'
     stories = "".join(_article(item) for item in content.get("items") or [])
-    return f"""<div class="strip"><p>{when(edition.get("created_at"))} {badge(edition.get("status"))}</p>
+    return f"""<div class="strip rounded-xl border! border-orange-200! bg-orange-50 px-4! py-3!"><p>{when(edition.get("created_at"))} {badge(edition.get("status"))}</p>
 <div class="actions">{"".join(actions)}</div></div>
-<section class="card"><h2>Resumo da edição</h2><p class="intro">{e(content.get("intro") or "Sem introdução.")}</p>{novelty_text}</section>
+<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Resumo da edição</h2><p class="intro">{e(content.get("intro") or "Sem introdução.")}</p>{novelty_text}</section>
 <section><h2>Notícias</h2><div class="stack">{stories or '<p class="muted">Sem notícias nesta edição.</p>'}</div></section>
 {_channel_preview(content.get("preview") or {})}
-<section><h2>Entregas</h2><div class="grid">{"".join(deliveries)}</div></section>
-{f'<section class="card"><h2>Execução</h2>{run_info}</section>' if run_info else ''}"""
+<section><h2>Entregas</h2><div class="grid grid-cols-1! gap-4! md:grid-cols-2!">{"".join(deliveries)}</div></section>
+{f'<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Execução</h2>{run_info}</section>' if run_info else ''}"""
 
 
 def weekly_view(backend, records):
@@ -327,7 +327,7 @@ def settings_view(data, token, allow_actions):
         f'{" checked" if config.get(f"{key}_enabled") is True else ""}>{label}</label>'
         for key, label in CHANNELS.items()
     )
-    return f"""<div class="grid"><section class="card"><h2>Geração e canais</h2>
+    return f"""<div class="grid grid-cols-1! gap-4! md:grid-cols-2!"><section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Geração e canais</h2>
 <form method="post" action="/acao/settings">
 <input type="hidden" name="csrf" value="{e(token) if allow_actions else ''}">
 <input type="hidden" name="request_id" value="{secrets.token_hex(16)}">
@@ -338,7 +338,7 @@ def settings_view(data, token, allow_actions):
 {channels}
 {"<button>Salvar configuração</button>" if allow_actions else ""}
 </fieldset></form></section>
-<section class="card"><h2>Credenciais</h2><dl class="facts">{credentials}</dl></section></div>"""
+<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Credenciais</h2><dl class="facts">{credentials}</dl></section></div>"""
 
 
 def _job_edition(job):
@@ -358,6 +358,6 @@ def jobs_view(jobs, submitted):
     rows = "".join(f"""<tr><td>{e(ACTIONS.get(job.get("action"), "Ação"))}</td>
 <td>{badge(job.get("status"))}</td><td>{when(job.get("created_at"))}</td>
 <td>{e(job.get("actor") or "—")}</td><td>{_job_edition(job)}</td></tr>""" for job in jobs)
-    return f"""{feedback}<div class="table"><table><thead><tr><th scope="col">Ação</th>
+    return f"""{feedback}<div class="table rounded-xl! border-slate-200! shadow-sm!"><table><thead><tr><th scope="col">Ação</th>
 <th scope="col">Estado</th><th scope="col">Solicitada em (Brasília)</th>
 <th scope="col">Autor</th><th scope="col">Edição</th></tr></thead><tbody>{rows}</tbody></table></div>"""

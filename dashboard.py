@@ -23,6 +23,12 @@ BRASILIA = ZoneInfo("America/Sao_Paulo")
 EDITION_ID = re.compile(r"[1-9][0-9]{0,18}\Z")
 REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 STYLE = Path(__file__).with_name("dashboard_assets").joinpath("dashboard.css")
+TAILWIND_URL = "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.1.17"
+TAILWIND_INTEGRITY = "sha384-LkHktCFpS+fBoOMK5nyyLPSepq0+mMDcyFbRwtjdRhniESKQr2zHISLMBizGu6zt"
+TAILWIND_SCRIPT = (
+    f'<script defer src="{TAILWIND_URL}" integrity="{TAILWIND_INTEGRITY}"'
+    ' crossorigin="anonymous" referrerpolicy="no-referrer"></script>'
+).encode("ascii")
 MAX_FORM_BYTES = 8192
 
 
@@ -218,7 +224,7 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
     def app(env, start_response):
         headers = [
             ("Cache-Control", "no-store"),
-            ("Content-Security-Policy", f"default-src 'none'; style-src 'sha256-{css_hash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
+            ("Content-Security-Policy", f"default-src 'none'; style-src 'sha256-{css_hash}'; style-src-elem 'unsafe-inline'; script-src '{TAILWIND_INTEGRITY}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
             ("Referrer-Policy", "no-referrer"),
@@ -257,7 +263,7 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                         path, allow_actions).encode("utf-8")
 
         if content_type.startswith('text/html') and body:
-            body = body.replace(b'<link rel="stylesheet" href="/painel.css">', stylesheet, 1)
+            body = body.replace(b'<link rel="stylesheet" href="/painel.css">', stylesheet + TAILWIND_SCRIPT, 1)
         headers.extend([("Content-Type", content_type), ("Content-Length", str(len(body)))])
         start_response(f"{code} {HTTPStatus(code).phrase}", headers)
         return [] if method == "HEAD" else [body]
