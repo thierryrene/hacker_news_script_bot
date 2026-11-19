@@ -1,0 +1,9 @@
+FROM python:3.12-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/app
+RUN pip install --no-cache-dir python-dotenv
+COPY dashboard.py dashboard_backend.py runtime_config.py operations.py settings.py ./
+COPY dashboard_assets/ dashboard_assets/
+COPY deploy/coolify/start.py start.py
+EXPOSE 8796
+CMD ["python", "-u", "start.py"]

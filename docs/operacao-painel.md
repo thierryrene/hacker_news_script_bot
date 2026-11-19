@@ -24,3 +24,9 @@ Para permitir prévias e publicações pelo painel, instale a unidade do worker 
 Primeiro teste uma prévia. Publicar uma prévia entrega aos canais ativos e configurados. Se só o WhatsApp falhar, depois de reconectar a instância use a ação daquele canal. Se alguma parte aparecer como incerta, verifique o canal antes de qualquer decisão manual. A fila não repete entregas já aceitas nem retoma envios com resultado incerto. O WhatsApp pode precisar de novo pareamento na Evolution API.
 
 Para voltar ao modo de leitura, desative o worker, coloque `HN_DASHBOARD_ACTIONS=0`, remova o drop-in de escrita, retire a escrita do grupo com `chmod g-w /var/lib/hacker-news-ops/operations.db` e reinicie o painel. Para voltar à versão anterior do digest, pare o timer, o painel e o worker e aguarde o digest em andamento terminar. Restaure a unidade anterior com seu código, recarregue o systemd e volte a iniciar o timer. Preserve o banco operacional e sincronize o marcador de novidades mais recente, se necessário. Consulte a edição e seus resultados antes de repetir qualquer envio ou restaurar uma cópia antiga.
+
+## Acesso pelo Coolify
+
+O serviço HN FastDigest usa `deploy/coolify/compose.yaml` e publica somente o painel em `hacker-news.thierryrenematos.tec.br`. A porta 8796 fica interna ao Docker. O container lê `/var/lib/hacker-news-ops` e um arquivo separado com o login do painel, ambos montados somente para leitura. O horário mostrado é a próxima ocorrência das 08h de Brasília, conforme o timer instalado no host.
+
+Para reconstruir a imagem, use `docker build -f deploy/coolify/Dockerfile -t hn-fastdigest-dashboard:05c6d7e .` no checkout e reinicie o serviço pelo Coolify. A composição utiliza os IDs do usuário e do grupo desse servidor. Em outro host, ajuste esses IDs e as permissões do arquivo de acesso. A rotina e as credenciais de envio ficam com o systemd no host.

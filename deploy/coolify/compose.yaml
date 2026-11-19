@@ -1,0 +1,13 @@
+services:
+  dashboard:
+    image: hn-fastdigest-dashboard:05c6d7e
+    pull_policy: never
+    user: "994:987"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    expose: ["8796"]
+    volumes:
+      - /var/lib/hacker-news-ops:/state:ro
+      - /etc/hacker-news/coolify-dashboard.env:/run/hn-dashboard.env:ro
