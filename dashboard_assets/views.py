@@ -7,6 +7,8 @@ from html import escape
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
+from dashboard_assets.analytics import analytics_view
+
 CHANNELS = {"telegram": "Telegram", "whatsapp": "WhatsApp"}
 STATUS = {
     "accepted": "Aceito", "completed": "Concluído", "degraded": "Degradado",
@@ -84,7 +86,7 @@ def action_form(action, token, label, **fields):
 
 
 def page(title, content, path, allow_actions):
-    links = (("/", "Hoje"), ("/historico", "Histórico"), ("/semanal", "Semanal"),
+    links = (("/", "Visão geral"), ("/historico", "Histórico"), ("/semanal", "Semanal"),
              ("/configuracao", "Configuração"), ("/jobs", "Fila"))
     nav = "".join(f'<a href="{href}"{" aria-current=page" if href == path else ""}>{label}</a>'
                   for href, label in links)
@@ -144,7 +146,7 @@ def _delivery_note(channel, status, error):
     return "Falha de entrega." if status == "failed" else ""
 
 
-def home_view(overview, token, allow_actions):
+def home_view(overview, token, allow_actions, report):
     edition = overview.get("latest_edition")
     recent = '<p class="muted">Nenhuma edição registrada.</p>'
     if edition:
@@ -163,9 +165,11 @@ def home_view(overview, token, allow_actions):
 {f'<p class="muted">{e(note)}</p>' if note else ''}</article>""")
     preview = action_form("preview", token, ACTIONS["preview"]) if allow_actions else ""
     return f"""<div class="strip rounded-xl border! border-orange-200! bg-orange-50 px-4! py-3!"><p><strong>Próximo horário</strong> {when(overview.get("next_run"))}</p>{preview}</div>
+{analytics_view(report)}
+<div class="report-heading operation-heading"><h2>Última operação</h2></div>
 <div class="grid grid-cols-1! gap-4! md:grid-cols-2!"><section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Última execução</h2>{_run_summary(overview.get("latest_run"))}</section>
 <section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Última edição</h2>{recent}</section></div>
-<section><h2>Entregas por canal</h2><div class="grid grid-cols-1! gap-4! md:grid-cols-2!">{"".join(cards)}</div></section>"""
+<section><h2>Último resultado por canal</h2><div class="grid grid-cols-1! gap-4! md:grid-cols-2!">{"".join(cards)}</div></section>"""
 
 
 def history_view(editions, filters):

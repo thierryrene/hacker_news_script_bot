@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 from zoneinfo import ZoneInfo
 
+from dashboard_analytics import REPORT_WINDOWS
 from dashboard_assets.views import (
     CHANNELS, DRAFT_STATUSES, HttpError, can_retry, detail_view, history_view, home_view, jobs_view,
     page, settings_view, weekly_view,
@@ -178,7 +179,13 @@ def _valid_edition_id(value):
 
 def _read(backend, path, query, csrf, allow_actions):
     if path == "/":
-        return "Hoje", home_view(backend.overview(), csrf, allow_actions)
+        allowed = {str(days): days for days in REPORT_WINDOWS}
+        selection = _params(query, 6).get("dias", "7")
+        if selection not in allowed:
+            raise HttpError(400, "Selecione 7, 30 ou 90 dias.")
+        return "Visão geral", home_view(
+            backend.overview(), csrf, allow_actions, backend.analytics(allowed[selection]),
+        )
     if path == "/historico":
         filters = _filters(query)
         return "Histórico", history_view(backend.list_editions(**filters), filters)

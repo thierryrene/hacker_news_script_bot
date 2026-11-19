@@ -221,6 +221,38 @@ class Store:
     def get_edition(self, id):
         return _row(self._one('SELECT * FROM editions WHERE id = ?', (id,)), 'content')
 
+    def analytics_snapshot(self, start, end):
+        """Read a consistent report without delivery payloads or preview texts."""
+        with self._connection() as conn:
+            if conn is None:
+                return [], [], []
+            conn.execute('BEGIN')
+            editions = [
+                _row(row, 'items') for row in conn.execute(
+                    """SELECT status, created_at, json_extract(content, '$.items') AS items
+                       FROM editions WHERE created_at >= ? AND created_at < ?
+                       ORDER BY created_at, id""",
+                    (start, end),
+                )
+            ]
+            deliveries = [
+                dict(row) for row in conn.execute(
+                    """SELECT d.channel, d.status, count(*) AS parts
+                       FROM deliveries d JOIN editions e ON e.id = d.edition_id
+                       WHERE e.created_at >= ? AND e.created_at < ?
+                       GROUP BY d.channel, d.status""",
+                    (start, end),
+                )
+            ]
+            runs = [
+                _row(row, 'cache') for row in conn.execute(
+                    """SELECT status, duration_seconds, json_extract(stats, '$.cache') AS cache
+                       FROM runs WHERE started_at >= ? AND started_at < ?""",
+                    (start, end),
+                )
+            ]
+            return editions, deliveries, runs
+
     def list_editions(self, query='', tag='', date_from='', date_to='', limit=50):
         query = query.strip().casefold()
         tag = tag.strip().casefold()

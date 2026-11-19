@@ -40,6 +40,10 @@ class FakeBackend:
                 'next_run': '2026-11-20T11:00:00+00:00',
                 'channels': {'telegram': {'status': 'failed'}}}
 
+    def analytics(self, days):
+        self.analytics_days = days
+        return None
+
     def list_editions(self, **filters):
         self.calls.append(filters)
         return [self.edition]
@@ -102,6 +106,11 @@ class DashboardTest(unittest.TestCase):
         digest = base64.b64encode(hashlib.sha256(css.encode()).digest()).decode()
         self.assertIn(f"style-src 'sha256-{digest}'", response['headers']['Content-Security-Policy'])
         self.assertNotIn('rel="stylesheet"', response['body'])
+
+    def test_period_filter_passes_only_supported_windows_to_backend(self):
+        self.assertEqual(self.request('/?dias=30')['status'], 200)
+        self.assertEqual(self.backend.analytics_days, 30)
+        self.assertEqual(self.request('/?dias=15')['status'], 400)
 
     def fields(self, path, action):
         body = self.request(path)['body']

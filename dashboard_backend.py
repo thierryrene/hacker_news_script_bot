@@ -6,6 +6,7 @@ import re
 import subprocess
 
 import settings
+from dashboard_analytics import build_report
 from operations import Store
 from runtime_config import CHANNELS, configuration, validated_config
 
@@ -42,7 +43,7 @@ class DashboardBackend:
     def overview(self):
         store = self._read()
         run = store.latest_run()
-        editions = store.list_editions(limit=50)
+        editions = store.list_editions(limit=1)
         stats = (store.latest_run_with_stats() or {}).get('stats') or {}
         cfg = configuration(store, defaults=stats.get('active_config'))
         configured = stats.get('configured', {})
@@ -82,6 +83,9 @@ class DashboardBackend:
             'channels': channels,
             'jobs': store.list_jobs(limit=5),
         }
+
+    def analytics(self, days):
+        return build_report(self._read(), days)
 
     def list_editions(self, **filters):
         return self._read().list_editions(**filters)
