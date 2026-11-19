@@ -1,0 +1,9 @@
+[Unit]
+Description=Levantamento semanal de métricas do piloto Radar
+
+[Timer]
+OnCalendar=Mon *-*-* 10:45:00 America/Sao_Paulo
+Persistent=false
+
+[Install]
+WantedBy=timers.target

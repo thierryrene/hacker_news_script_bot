@@ -19,7 +19,8 @@ def scheduled_time():
 
 
 credentials = dotenv_values('/run/hn-dashboard.env')
-app = create_app(DashboardBackend(path='/state/operations.db', timer=scheduled_time, allow_settings=True, gemini_only=True),
+app = create_app(DashboardBackend(path='/state/operations.db', timer=scheduled_time, allow_settings=True, gemini_only=True,
+                                  radar_directory='/state/radar'),
                  username=credentials['HN_DASHBOARD_USER'],
                  password=credentials['HN_DASHBOARD_PASSWORD'], allow_actions=False, allow_settings=True)
 

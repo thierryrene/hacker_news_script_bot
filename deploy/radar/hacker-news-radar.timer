@@ -1,0 +1,10 @@
+[Unit]
+Description=Coleta do Radar em intervalos de duas horas fora da janela do digest
+
+[Timer]
+OnCalendar=*-*-* 00,02,04,06,10,12,14,16,18,20,22:20:00 America/Sao_Paulo
+AccuracySec=1min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

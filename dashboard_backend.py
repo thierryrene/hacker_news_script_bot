@@ -1,6 +1,9 @@
 """Interface local e restrita para o painel. Nenhuma chamada aos canais."""
 
 from datetime import datetime, timezone
+import json
+from pathlib import Path
+import time
 import os
 import re
 import subprocess
@@ -32,12 +35,55 @@ def _next_run():
 
 
 class DashboardBackend:
-    def __init__(self, allow_actions=False, path=None, timer=None, *, allow_settings=False, gemini_only=False):
+    def __init__(self, allow_actions=False, path=None, timer=None, *, allow_settings=False, gemini_only=False, radar_directory=None):
         self.allow_actions = allow_actions
         self.allow_settings = allow_settings or allow_actions
         self.gemini_only = gemini_only
+        self.radar_directory = Path(radar_directory) if radar_directory else None
         self.path = path
         self.timer = timer or _next_run
+
+    @property
+    def radar_enabled(self):
+        return self.radar_directory is not None and (self.radar_directory / 'enabled').is_file()
+
+    def radar(self, days, theme):
+        empty = {'generated_at': None, 'signals': [], 'weekly': [], 'coverage': {}}
+        if not self.radar_enabled or days not in (7, 30, 90):
+            return empty
+        try:
+            with (self.radar_directory / 'report.json').open('r', encoding='utf-8') as stream:
+                raw = stream.read(4 * 1024 * 1024 + 1)
+            if len(raw) > 4 * 1024 * 1024:
+                return empty
+            report = json.loads(raw)
+        except (OSError, ValueError):
+            return empty
+
+        if not isinstance(report, dict):
+            return empty
+        start = int(time.time()) - days * 86400
+        signals = report.get('signals', [])
+        coverage = [row for row in report.get('coverage', []) if row['observed_at'] >= start]
+        observed = [row['observed_at'] for row in coverage]
+        return {
+            'generated_at': report.get('generated_at'),
+            'observations': report.get('observations', 0),
+            'weekly': report.get('weekly', []),
+            'themes': sorted({signal['theme'] for signal in signals}),
+            'signals': [
+                {**signal, 'timeline': [point for point in signal.get('timeline', []) if point['at'] >= start]}
+                for signal in signals
+                if signal.get('last_seen', 0) >= start and (not theme or signal['theme'] == theme)
+            ],
+            'coverage': {
+                'checks': len(coverage),
+                'successful': sum(row['status'] == 'ok' for row in coverage),
+                'partial': sum(row['status'] == 'partial' for row in coverage),
+                'failed': sum(row['status'] == 'failed' for row in coverage),
+                'first_at': min(observed, default=None), 'last_at': max(observed, default=None),
+            },
+        }
 
     def _read(self):
         return Store(self.path, readonly=True)

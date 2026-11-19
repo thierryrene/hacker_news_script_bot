@@ -177,7 +177,18 @@ def _valid_edition_id(value):
     return EDITION_ID.fullmatch(value) and int(value) <= 2**63 - 1
 
 
-def _read(backend, path, query, csrf, allow_actions, allow_settings):
+def _read(backend, path, query, csrf, allow_actions, allow_settings, radar_enabled=False):
+    if path == "/radar" and radar_enabled:
+        from dashboard_assets.radar import RADAR_PERIODS, radar_view
+
+        params = _params(query, 2)
+        days = params.get("dias", "7")
+        theme = params.get("tema", "").strip()
+        if days not in {str(period) for period in RADAR_PERIODS}:
+            raise HttpError(400, "Selecione 7, 30 ou 90 dias para o Radar.")
+        if len(theme) > 80:
+            raise HttpError(400, "O tema excede o limite de 80 caracteres.")
+        return "Radar", radar_view(backend.radar(int(days), theme), int(days), theme)
     if path == "/":
         allowed = {str(days): days for days in REPORT_WINDOWS}
         selection = _params(query, 6).get("dias", "7")
@@ -239,10 +250,15 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
         ]
         code, content_type = 200, "text/html; charset=utf-8"
         path, method = env["PATH_INFO"], env["REQUEST_METHOD"]
+        radar_enabled = False
         try:
             if not _authorized(env.get("HTTP_AUTHORIZATION", ""), expected):
                 headers.append(("WWW-Authenticate", 'Basic realm="HN FastDigest", charset="UTF-8"'))
                 raise HttpError(401, "Entre com as credenciais do painel.")
+            try:
+                radar_enabled = bool(getattr(backend, "radar_enabled", False))
+            except OSError:
+                pass
             if method == "POST" and path in ("/acao/preview", "/acao/publish", "/acao/retry", "/acao/settings"):
                 action = path.removeprefix("/acao/")
                 if not (allow_settings if action == "settings" else allow_actions):
@@ -258,18 +274,18 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                 if path == "/painel.css":
                     content_type, body = "text/css; charset=utf-8", style
                 else:
-                    title, content = _read(backend, path, env.get("QUERY_STRING", ""), csrf, allow_actions, allow_settings)
-                    body = page(title, content, path, allow_actions, allow_settings).encode("utf-8")
+                    title, content = _read(backend, path, env.get("QUERY_STRING", ""), csrf, allow_actions, allow_settings, radar_enabled)
+                    body = page(title, content, path, allow_actions, allow_settings, radar_enabled=radar_enabled).encode("utf-8")
             else:
                 headers.append(("Allow", "GET, HEAD, POST"))
                 raise HttpError(405, "Método indisponível nesta página.")
         except HttpError as error:
             code = error.status
-            body = page(f"Erro {code}", f"<p>{escape(str(error))}</p>", path, allow_actions, allow_settings).encode("utf-8")
+            body = page(f"Erro {code}", f"<p>{escape(str(error))}</p>", path, allow_actions, allow_settings, radar_enabled=radar_enabled).encode("utf-8")
         except Exception:
             code = 500
             body = page("Painel indisponível", "<p>Não foi possível carregar os dados ou concluir a ação.</p>",
-                        path, allow_actions, allow_settings).encode("utf-8")
+                        path, allow_actions, allow_settings, radar_enabled=radar_enabled).encode("utf-8")
 
         if content_type.startswith('text/html') and body:
             body = body.replace(b'<link rel="stylesheet" href="/painel.css">', stylesheet + TAILWIND_SCRIPT, 1)

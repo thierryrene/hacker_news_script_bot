@@ -85,9 +85,11 @@ def action_form(action, token, label, **fields):
     return f'<form method="post" action="/acao/{action}">{hidden}<button>{e(label)}</button></form>'
 
 
-def page(title, content, path, allow_actions, allow_settings=False):
+def page(title, content, path, allow_actions, allow_settings=False, *, radar_enabled=False):
     links = (("/", "Visão geral"), ("/historico", "Histórico"), ("/semanal", "Semanal"),
              ("/configuracao", "Configuração"), ("/jobs", "Fila"))
+    if radar_enabled:
+        links = (*links, ("/radar", "Radar"))
     nav = "".join(f'<a href="{href}"{" aria-current=page" if href == path else ""}>{label}</a>'
                   for href, label in links)
     mode = "Ações habilitadas" if allow_actions else "Configuração editável" if allow_settings else "Modo leitura"

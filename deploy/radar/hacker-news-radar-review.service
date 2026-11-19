@@ -1,0 +1,16 @@
+[Unit]
+Description=Métricas semanais do piloto Radar Hacker News
+
+[Service]
+Type=oneshot
+User=hacker-news-radar
+Group=hacker-news-ops
+WorkingDirectory=/opt/hacker-news/radar
+Environment=PYTHONPATH=/opt/hacker-news/radar:/opt/hacker-news
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/hacker-news/.venv/bin/python -u /opt/hacker-news/radar/radar_evaluate.py --operations=/var/lib/hacker-news-ops/operations.db --report=/var/lib/hacker-news-ops/radar/report.json --days=7
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateNetwork=true
