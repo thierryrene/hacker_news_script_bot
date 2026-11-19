@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import re
 import unittest
 from io import BytesIO
@@ -94,6 +95,13 @@ class DashboardTest(unittest.TestCase):
         response['body'] = b''.join(result).decode()
         result.close()
         return response
+
+    def test_document_includes_styles_with_matching_policy_hash(self):
+        response = self.request('/')
+        css = re.search(r'<style>(.*?)</style>', response['body'], re.S).group(1)
+        digest = base64.b64encode(hashlib.sha256(css.encode()).digest()).decode()
+        self.assertIn(f"style-src 'sha256-{digest}'", response['headers']['Content-Security-Policy'])
+        self.assertNotIn('rel="stylesheet"', response['body'])
 
     def fields(self, path, action):
         body = self.request(path)['body']

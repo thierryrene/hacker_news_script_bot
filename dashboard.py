@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+import hashlib
 import os
 import re
 import secrets
@@ -211,11 +212,13 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
     expected = f"{username}:{password}".encode("utf-8")
     csrf = secrets.token_urlsafe(32)
     style = STYLE.read_bytes()
+    css_hash = base64.b64encode(hashlib.sha256(style).digest()).decode('ascii')
+    stylesheet = b'<style>' + style + b'</style>'
 
     def app(env, start_response):
         headers = [
             ("Cache-Control", "no-store"),
-            ("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
+            ("Content-Security-Policy", f"default-src 'none'; style-src 'sha256-{css_hash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
             ("Referrer-Policy", "no-referrer"),
@@ -253,6 +256,8 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
             body = page("Painel indisponível", "<p>Não foi possível carregar os dados ou concluir a ação.</p>",
                         path, allow_actions).encode("utf-8")
 
+        if content_type.startswith('text/html') and body:
+            body = body.replace(b'<link rel="stylesheet" href="/painel.css">', stylesheet, 1)
         headers.extend([("Content-Type", content_type), ("Content-Length", str(len(body)))])
         start_response(f"{code} {HTTPStatus(code).phrase}", headers)
         return [] if method == "HEAD" else [body]
