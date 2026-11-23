@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 import re
 import secrets
 
+from dashboard_assets.feedback import DRAFT, SUCCESS, WARNING, emoji
 from dashboard_assets.views import HttpError
 from newsletter_studio import (
     BLOCK_TYPES, BRASILIA, KEY, MAX_BLOCKS, STATES, TEMPLATES, StaleEdit, blank_block,
@@ -16,6 +17,7 @@ ID = r'([1-9][0-9]{0,17})'
 EDIT = re.compile(rf'/newsletter/edicao/{ID}(?:/(preview|html|txt|eml))?\Z')
 SERIES = re.compile(rf'/newsletter/serie/(nova|{ID})\Z')
 WEEKDAYS = ('Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo')
+STATE_EMOJIS = {'draft': DRAFT, 'review': '🔎', 'ready': SUCCESS}
 
 
 @dataclass
@@ -31,6 +33,10 @@ class Result:
 
 def _redirect(path):
     return Result(status=303, location=path)
+
+
+def _state_badge(state):
+    return f'<span class="studio-badge studio-{state}">{emoji(STATE_EMOJIS.get(state))}{STATES[state]}</span>'
 
 
 def _hidden(name, value):
@@ -99,7 +105,7 @@ def workspace(studio, csrf, query):
         revision_at = datetime.fromisoformat(edition['created_at']).astimezone(BRASILIA).strftime('%d/%m · %H:%M')
         rows.append(f"""<li><div><a class="studio-record-title" href="/newsletter/edicao/{number}">{escape(edition['payload']['subject'] or 'Sem assunto')}</a>
 <p>{escape(label)} · revisão {edition['revision']} · {revision_at}</p></div>
-<span class="studio-badge studio-{edition['state']}">{STATES[edition['state']]}</span></li>""")
+{_state_badge(edition['state'])}</li>""")
     series_rows = []
     for item in series:
         config = item['config']
@@ -126,7 +132,7 @@ def series_view(item, csrf, *, error=None):
     id = item['id'] if item else 'nova'
     version = _hidden('revision', item['version']) if item else ''
     checked = ' checked' if config['enabled'] else ''
-    err = f'<p class="studio-error" role="alert">{escape(error)}</p>' if error else ''
+    err = f'<p class="studio-error" role="alert">{emoji(WARNING)}{escape(error)}</p>' if error else ''
     manual = (f'<form method="post" action="/newsletter/criar">{_auth_fields(csrf)}'
               f'{_hidden("series", id)}<button class="button secondary">Criar uma edição agora</button></form>'
               if item and item.get('version') else '')
@@ -174,11 +180,12 @@ def editor_view(edition, revisions, csrf, *, mobile=False, error=None, saved=Fal
     payload = form_payload if form_payload is not None else edition['payload']
     state = edition['state']
     path = f'/newsletter/edicao/{id}'
-    flag = f'<p class="studio-error" role="alert">{escape(error)}</p>' if error else (
-        '<p class="notice" role="status">Revisão salva.</p>' if saved else '')
+    flag = f'<p class="studio-error" role="alert">{emoji(WARNING)}{escape(error)}</p>' if error else (
+        f'<p class="notice" role="status">{emoji(SUCCESS)}Revisão salva.</p>' if saved else '')
     blocked = review_issues(payload)
-    checklist = ('<ul>' + ''.join(f'<li>{escape(issue)}</li>' for issue in blocked) + '</ul>'
-                 if blocked else '<p>Os campos obrigatórios estão preenchidos. Revise o conteúdo e as fontes.</p>')
+    checklist = (f'<p>{emoji(WARNING)}Pendências da revisão</p><ul>'
+                 + ''.join(f'<li>{escape(issue)}</li>' for issue in blocked) + '</ul>' if blocked else
+                 f'<p>{emoji(SUCCESS)}Os campos obrigatórios estão preenchidos. Revise o conteúdo e as fontes.</p>')
     blocks = ''.join(_block(b, i, len(payload['blocks'])) for i,b in enumerate(payload['blocks']))
     revisions_html = ''.join(f"""<li>Rev. {r['revision']} · {STATES[r['state']]} ·
 <a href="{path}/html?rev={r['revision']}">HTML</a></li>""" for r in revisions)
@@ -193,7 +200,7 @@ def editor_view(edition, revisions, csrf, *, mobile=False, error=None, saved=Fal
     return Result('Editar newsletter', f"""{_nav()}{flag}
 <div class="studio-editor">
 <section class="card studio-card"><h2>Conteúdo do email</h2>
-<p><span class="studio-badge studio-{state}">{STATES[state]}</span> <span class="muted">Revisão {revision}</span></p>
+<p>{_state_badge(state)} <span class="muted">Revisão {revision}</span></p>
 <form method="post" class="studio-form" action="{path}">{_hidden('csrf',csrf)}{_hidden('revision',revision)}{_hidden('count',len(payload['blocks']))}
 {_input('subject','Assunto',payload['subject'],120)}
 {_input('preheader','Preheader · texto ao lado do assunto na caixa de entrada',payload['preheader'],160)}
@@ -215,7 +222,7 @@ def editor_view(edition, revisions, csrf, *, mobile=False, error=None, saved=Fal
 <iframe class="studio-preview{' studio-mobile' if mobile else ''}" title="Email da revisão {revision}"
 src="{path}/preview?rev={revision}" sandbox></iframe>
 <p><a href="{path}/preview?rev={revision}" target="_blank" rel="noopener noreferrer">Abrir prévia completa</a></p></section>
-<section class="card studio-card"><h2>Checklist e exportação</h2>{checklist}{export}
+<section class="card studio-card"><h2>{emoji('📋')}Checklist e exportação</h2>{checklist}{export}
 <div class="studio-actions">{downloads}</div>
 <details><summary>Histórico de revisões</summary><ul>{revisions_html}</ul></details>
 <form method="post" action="/newsletter/duplicar">{_auth_fields(csrf)}{_hidden('edition',id)}

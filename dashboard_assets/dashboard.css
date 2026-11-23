@@ -37,6 +37,12 @@ dd { margin:0; overflow-wrap:anywhere; }
 .status.good { color:#1d5136; background:#dceee2; }
 .status.warn { color:#66410a; background:#f8e8c1; }
 .status.bad { color:#852b1a; background:#f9e2dc; }
+.feedback-emoji {
+  display:inline-block;
+  font-family:"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", emoji, sans-serif;
+  font-weight:normal;
+  line-height:1;
+}
 button, .button { display:inline-block; cursor:pointer; border:1px solid var(--green); background:var(--green); color:white; border-radius:.4rem; padding:.48rem .8rem; font:inherit; font-weight:620; text-decoration:none; }
 button:hover, .button:hover { background:#1d3d2c; }
 .button.secondary { background:white; color:var(--green); }

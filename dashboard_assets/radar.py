@@ -5,6 +5,8 @@ from html import escape
 from urllib.parse import quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
+from dashboard_assets.feedback import ERROR, SUCCESS, WARNING, emoji
+
 RADAR_PERIODS = (7, 30, 90)
 ZONE = ZoneInfo("America/Sao_Paulo")
 STATUSES = {
@@ -26,6 +28,8 @@ COVERAGE_STATUSES = {
     "ok": "Completa", "complete": "Completa", "partial": "Parcial",
     "failed": "Falhou", "missing": "Sem observação", "skipped": "Não executada",
 }
+COVERAGE_EMOJIS = {"successful": SUCCESS, "complete": SUCCESS, "ok": SUCCESS,
+                   "partial": WARNING, "failed": ERROR}
 
 
 def _text(value):
@@ -228,7 +232,8 @@ def _coverage(data):
             return '<p class="muted">Sem coletas registradas neste período.</p>'
         labels = {"successful": "completas", "complete": "completas", "ok": "completas",
                   "partial": "parciais", "failed": "com falha", "missing": "sem observação"}
-        statuses = [f'{_text(value)} {_text(labels[key])}' for key, value in data.items() if key in labels]
+        statuses = [f'{emoji(COVERAGE_EMOJIS.get(key)) if type(value) is int and value > 0 else ""}'
+                    f'{_text(value)} {labels[key]}' for key, value in data.items() if key in labels]
         if statuses:
             interval = ""
             if data.get("first_at") is not None and data.get("last_at") is not None:
@@ -245,7 +250,7 @@ def _coverage(data):
         status = row.get("status")
         rows.append(f'<li>{_when(row.get("at") or row.get("observed_at") or row.get("bucket"))}'
                     f' · {_text(labels.get(feed, feed or "Coleta"))}'
-                    f' · {_text(COVERAGE_STATUSES.get(status, status or "Registrada"))}</li>')
+                    f' · {emoji(COVERAGE_EMOJIS.get(status))}{_text(COVERAGE_STATUSES.get(status, status or "Registrada"))}</li>')
     return f'<details><summary>Cobertura recente ({len(records)} registros)</summary><ul>{"".join(rows)}</ul></details>'
 
 
@@ -277,7 +282,7 @@ def radar_view(report, days, theme):
 <label>Período<select name="dias">{periods}</select></label>
 <label>Tema<select name="tema"><option value="">Todos os temas</option>{theme_options}</select></label>
 <button type="submit">Aplicar filtros</button></form>
-<div class="card radar-summary"><div><h2>Síntese semanal</h2>{highlights}</div>
+<div class="card radar-summary"><div><h2>{emoji("📡")}Síntese semanal</h2>{highlights}</div>
 <div><h2>Cobertura</h2><p class="muted">Última análise (Brasília): {_when(report.get("generated_at"))}</p>
 {_coverage(report.get("coverage"))}</div></div>
 <form id="radar-compare" class="card radar-compare-tools" method="get" action="/radar/comparar">

@@ -204,7 +204,8 @@ class DashboardTest(unittest.TestCase):
         self.assertIn('para o máximo de notícias', invalid['body'])
         no_channels = self.request('/acao/settings', method='POST', fields={**fields, 'telegram_enabled': ''})
         self.assertEqual(no_channels['status'], 400)
-        self.assertIn('role="alert">Mantenha pelo menos um canal ativo.', no_channels['body'])
+        self.assertIn('role="alert"><span class="feedback-emoji" aria-hidden="true">⚠️</span> '
+                      'Mantenha pelo menos um canal ativo.', no_channels['body'])
         self.assertEqual(self.backend.jobs, [])
         self.assertEqual(self.request('/acao/settings', method='POST', fields=fields)['status'], 303)
         config = self.backend.calls[-1][2]['config']

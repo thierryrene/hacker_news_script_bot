@@ -8,6 +8,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from dashboard_assets.analytics import analytics_view
+from dashboard_assets.feedback import DRAFT, ERROR, SUCCESS, WAITING, WARNING, emoji
 
 CHANNELS = {"telegram": "Telegram", "whatsapp": "WhatsApp"}
 STATUS = {
@@ -19,6 +20,14 @@ STATUS = {
     "running": "Em andamento", "sending": "Enviando", "succeeded": "Concluído", "unavailable": "Fonte indisponível",
     "uncertain": "Entrega incerta", "unconfigured": "Sem credencial", "skipped": "Ignorado",
 }
+STATUS_TONES = {
+    "accepted": "good", "completed": "good", "published": "good", "succeeded": "good",
+    "degraded": "warn", "draft_degraded": "warn", "interrupted": "warn", "partial": "warn",
+    "uncertain": "warn", "unconfigured": "warn", "failed": "bad", "unavailable": "bad",
+    "pending": "pending", "queued": "pending", "running": "pending", "sending": "pending",
+    "publishing": "pending", "draft": "draft",
+}
+STATUS_EMOJIS = {"good": SUCCESS, "warn": WARNING, "bad": ERROR, "pending": WAITING, "draft": DRAFT}
 ACTIONS = {"preview": "Gerar prévia", "publish": "Publicar edição",
            "retry": "Repetir entrega", "settings": "Salvar configuração"}
 DRAFT_STATUSES = ("draft", "draft_degraded")
@@ -62,12 +71,8 @@ def duration(run):
 
 
 def badge(status):
-    style = {
-        "accepted": "good", "completed": "good", "published": "good", "succeeded": "good",
-        "degraded": "warn", "draft_degraded": "warn", "partial": "warn",
-        "uncertain": "warn", "failed": "bad", "unavailable": "bad",
-    }.get(status, "neutral")
-    return f'<span class="status {style}">{e(STATUS.get(status, "Sem estado"))}</span>'
+    tone = STATUS_TONES.get(status, "neutral")
+    return f'<span class="status {tone}">{emoji(STATUS_EMOJIS.get(tone))}{e(STATUS.get(status, "Sem estado"))}</span>'
 
 
 def number(value):
@@ -169,7 +174,8 @@ def home_view(overview, token, allow_actions, report):
             else:
                 result = STATUS.get(status, "Sem envio")
             issue = ' class="home-issue"' if status in ("partial", "uncertain", "failed") else ""
-            results.append(f'<li><strong>{label}</strong><span{issue}>{e(result)}</span></li>')
+            mark = emoji(STATUS_EMOJIS.get(STATUS_TONES.get(status)))
+            results.append(f'<li><strong>{label}</strong><span{issue}>{mark}{e(result)}</span></li>')
     edition_body = '<p class="muted">Nenhuma edição disponível para leitura.</p>'
     if edition:
         count_label = "notícia" if len(readings) == 1 else "notícias"
@@ -180,8 +186,8 @@ def home_view(overview, token, allow_actions, report):
             f'<ul class="home-delivery" aria-label="Entregas desta edição">{"".join(results)}</ul>'
         )
     preview = action_form("preview", token, ACTIONS["preview"]) if allow_actions else ""
-    latest = f"""<section class="card home-latest"><h2>Última edição</h2>{edition_body}
-<p class="muted">Próximo envio previsto: <strong>{when(overview.get("next_run"))}</strong></p>{preview}</section>"""
+    latest = f"""<section class="card home-latest"><h2>{emoji("📰")}Última edição</h2>{edition_body}
+<p class="muted">{emoji("📅")}Próximo envio previsto: <strong>{when(overview.get("next_run"))}</strong></p>{preview}</section>"""
 
     items = []
     for item in readings[:3]:
@@ -427,15 +433,15 @@ def _settings_feedback(job):
         return ""
     status = job.get("status")
     if status == "completed":
-        return '<p class="notice" role="status">Configuração aplicada.</p>'
+        return f'<p class="notice" role="status">{emoji(SUCCESS)}Configuração aplicada.</p>'
     if status in SETTINGS_PENDING:
-        return (f'<p class="notice settings-pending" role="status">Aguardando aplicação pelo servidor. '
+        return (f'<p class="notice settings-pending" role="status">{emoji(WAITING)}Aguardando aplicação pelo servidor. '
                 f'<a href="/configuracao?submitted={int(job["id"])}&amp;check=4">Atualizar status</a> · '
                 '<a href="/configuracao">Ver configuração ativa</a></p>')
     if status == "failed":
         reason = _SETTINGS_FAILURES.get(job.get("error"), "Verifique a configuração e tente novamente.")
-        return f'<p class="notice settings-error" role="alert">Configuração não aplicada. {e(reason)}</p>'
-    return ('<p class="notice settings-error" role="alert">Aplicação incerta. '
+        return f'<p class="notice settings-error" role="alert">{emoji(ERROR)}Configuração não aplicada. {e(reason)}</p>'
+    return (f'<p class="notice settings-error" role="alert">{emoji(WARNING)}Aplicação incerta. '
             'Confira os valores ativos antes de salvar novamente.</p>')
 
 
@@ -451,7 +457,7 @@ def settings_view(data, token, allow_actions, job=None, *, form=None, error=None
         config = {name: form.get(name, "")[:24] for name in ("min_score", "max_posts")}
         config.update({f"{key}_enabled": form.get(f"{key}_enabled") == "on" for key in CHANNELS})
     configured = data["configured"]
-    flags = {True: "Configurada", False: "Ausente", None: "Sem verificação"}
+    flags = {True: f"{emoji(SUCCESS)}Configurada", False: f"{emoji(WARNING)}Ausente"}
     credentials = "".join(
         f"<dt>{e(label)}</dt><dd>{flags.get(configured.get(key), 'Sem verificação')}</dd>"
         for key, label in {**{key: value["label"] for key, value in providers.items()}, **CHANNELS}.items()
@@ -474,10 +480,10 @@ def settings_view(data, token, allow_actions, job=None, *, form=None, error=None
         f'{" checked" if config.get(f"{key}_enabled") is True else ""}>{label}</label>'
         for key, label in CHANNELS.items()
     )
-    alert = f'<p class="notice settings-error" role="alert">{e(error)}</p>' if error else ""
+    alert = f'<p class="notice settings-error" role="alert">{emoji(WARNING)}{e(error)}</p>' if error else ""
     editable = allow_actions and not pending
     button = '<button type="submit">Salvar configuração</button>' if editable else ""
-    return f"""<div class="grid grid-cols-1! gap-4! md:grid-cols-2!"><section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Geração e canais</h2>
+    return f"""<div class="grid grid-cols-1! gap-4! md:grid-cols-2!"><section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>{emoji("⚙️")}Geração e canais</h2>
 {alert}{_settings_feedback(job)}
 <p class="meta">Modelo ativo <code>{e(active.get("llm_model"))}</code></p>
 <form method="post" action="/acao/settings">
@@ -491,7 +497,7 @@ def settings_view(data, token, allow_actions, job=None, *, form=None, error=None
 {channels}
 {button}
 </fieldset></form></section>
-<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Credenciais</h2><p class="meta">Verificadas na última execução registrada.</p><dl class="facts">{credentials}</dl></section></div>"""
+<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>{emoji("🔑")}Credenciais</h2><p class="meta">Verificadas na última execução registrada.</p><dl class="facts">{credentials}</dl></section></div>"""
 
 
 def _job_edition(job):
@@ -505,7 +511,7 @@ def _job_edition(job):
 def jobs_view(jobs, submitted):
     feedback = ""
     if submitted and any(str(job.get("id")) == submitted for job in jobs):
-        feedback = '<p class="notice" role="status">Solicitação registrada na fila.</p>'
+        feedback = f'<p class="notice" role="status">{emoji(SUCCESS)}Solicitação registrada na fila.</p>'
     if not jobs:
         return feedback + '<p class="card muted">Nenhuma ação registrada.</p>'
     rows = "".join(f"""<tr><td>{e(ACTIONS.get(job.get("action"), "Ação"))}</td>

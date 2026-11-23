@@ -3,6 +3,7 @@
 from html import escape
 
 from dashboard_analytics import REPORT_WINDOWS
+from dashboard_assets.feedback import emoji
 
 CHANNEL_LABELS = {"telegram": "Telegram", "whatsapp": "WhatsApp"}
 DELIVERY_LABELS = {
@@ -132,7 +133,7 @@ def analytics_view(report):
     cadence = "por grupo de até sete dias" if days == 90 else "por dia"
     return f"""<section class="insights" aria-labelledby="insights-title">
 <div class="report-heading">
-<div><h2 id="insights-title">Indicadores</h2><p class="muted">{report['start']:%d/%m/%Y} a {report['end']:%d/%m/%Y} · horário de Brasília</p></div>
+<div><h2 id="insights-title">{emoji("📊")}Indicadores</h2><p class="muted">{report['start']:%d/%m/%Y} a {report['end']:%d/%m/%Y} · horário de Brasília</p></div>
 <div class="report-period" role="group" aria-label="Período dos indicadores">{choices}</div>
 </div>
 <dl class="insight-metrics">{kpis}</dl>

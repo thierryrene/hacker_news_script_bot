@@ -5,8 +5,8 @@
 .home-delivery, .home-readings { list-style: none; margin: 0; padding: 0; }
 .home-delivery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; }
 .home-delivery li { padding: .5rem .6rem; border: 1px solid var(--line); border-radius: .55rem; }
-.home-delivery strong, .home-delivery span { display: block; }
-.home-delivery span { font-size: .875rem; }
+.home-delivery li > :is(strong, span) { display: block; }
+.home-delivery li > span { font-size: .875rem; }
 .home-delivery .home-issue { color: #852b1a; }
 .home-latest .muted, .home-brief .muted { margin: 0; }
 .home-brief { display: grid; gap: .65rem; }
