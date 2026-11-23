@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import secrets
+import sqlite3
 import time
 from collections import OrderedDict
 from datetime import date, datetime, timedelta
@@ -21,7 +22,7 @@ from dashboard_analytics import REPORT_WINDOWS
 from dashboard_editorial import WINDOWS as EDITORIAL_WINDOWS, markdown_draft
 from dashboard_assets.editorial import editorial_view
 from dashboard_assets.views import (
-    CHANNELS, DRAFT_STATUSES, HttpError, can_retry, detail_view, history_view, home_view, jobs_view,
+    CHANNELS, DRAFT_STATUSES, SETTINGS_PENDING, HttpError, can_retry, detail_view, history_view, home_view, jobs_view,
     page, settings_view, weekly_view,
 )
 
@@ -94,10 +95,10 @@ def _filters(query):
     }
 
 
-def _bounded_int(form, field, low, high):
+def _bounded_int(form, field, low, high, label):
     value = form.get(field, "")
     if not re.fullmatch(r"[0-9]{1,5}", value) or not low <= int(value) <= high:
-        raise HttpError(400, f"Escolha um valor entre {low} e {high} para {field}.")
+        raise HttpError(400, f"Escolha um valor entre {low} e {high} para {label}.")
     return int(value)
 
 
@@ -108,14 +109,16 @@ def _config(form, providers):
     config = {
         "llm_provider": provider,
         "llm_model": model,
-        "min_score": _bounded_int(form, "min_score", 0, 10000),
-        "max_posts": _bounded_int(form, "max_posts", 1, 15),
+        "min_score": _bounded_int(form, "min_score", 0, 10000, "a pontuação mínima"),
+        "max_posts": _bounded_int(form, "max_posts", 1, 15, "o máximo de notícias"),
     }
     for channel in CHANNELS:
         key = f"{channel}_enabled"
         if form.get(key, "") not in ("", "on"):
             raise HttpError(400, "Selecione os canais usando o formulário.")
         config[key] = form.get(key) == "on"
+    if not any(config[f"{channel}_enabled"] for channel in CHANNELS):
+        raise HttpError(400, "Mantenha pelo menos um canal ativo.")
     return config
 
 
@@ -133,9 +136,14 @@ def _authorized(header, expected):
 def _check_origin(env):
     # Browsers send Origin on form POST. The CSRF token also protects clients
     # that omit that header.
-    if env.get("HTTP_SEC_FETCH_SITE") == "cross-site":
+    site = env.get("HTTP_SEC_FETCH_SITE")
+    if site == "cross-site":
         raise HttpError(403, "Origem do formulário inválida.")
     origin = env.get("HTTP_ORIGIN")
+    # A document loaded with a restrictive referrer policy may send an opaque
+    # Origin. Require same-origin browser metadata and the usual CSRF check.
+    if origin == "null" and site == "same-origin":
+        return
     if origin:
         try:
             parsed = urlsplit(origin)
@@ -191,7 +199,7 @@ def _editorial_report(backend, query):
     return backend.editorial(windows[days])
 
 
-def _read(backend, path, query, csrf, allow_actions, allow_settings, radar_enabled=False, save_draft=None, radar_since=0):
+def _read(backend, path, query, csrf, allow_actions, radar_enabled=False, save_draft=None, radar_since=0):
     if path in ("/newsletter", "/newsletter/pautas"):
         report = _editorial_report(backend, query)
         return "Newsletter", editorial_view(report, save_draft(report) if save_draft and report["posts"] else None)
@@ -258,12 +266,6 @@ def _read(backend, path, query, csrf, allow_actions, allow_settings, radar_enabl
         records = backend.list_editions(date_from=(today - timedelta(days=6)).isoformat(),
                                         date_to=today.isoformat(), limit=50)
         return "Leitura da semana", weekly_view(backend, records, theme)
-    if path == "/configuracao":
-        submitted = _params(query, 4).get("submitted", "")
-        if submitted and not _valid_edition_id(submitted):
-            raise HttpError(400, "Solicitação inválida.")
-        job = backend.get_settings_job(int(submitted)) if submitted else None
-        return "Configuração", settings_view(backend.get_settings(), csrf, allow_settings, job)
     if path == "/jobs":
         submitted = _params(query, 4).get("submitted", "")
         return "Fila", jobs_view(backend.list_jobs(), submitted)
@@ -375,15 +377,46 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                 action = path.removeprefix("/acao/")
                 if not (allow_settings if action == "settings" else allow_actions):
                     raise HttpError(403, "O painel está em modo leitura.")
-                _check_origin(env)
-                form = _form(env)
-                if not secrets.compare_digest(form.get("csrf", "").encode("utf-8"), csrf.encode("ascii")):
-                    raise HttpError(403, "Abra o formulário novamente para concluir a ação.")
-                location = _mutation(backend, action, form, username)
-                code, body = 303, b""
-                headers.append(("Location", location))
+                form = None
+                try:
+                    _check_origin(env)
+                    form = _form(env)
+                    if not secrets.compare_digest(form.get("csrf", "").encode("utf-8"), csrf.encode("ascii")):
+                        if action == "settings":
+                            if env.get("HTTP_SEC_FETCH_SITE") != "same-origin" and not env.get("HTTP_ORIGIN"):
+                                form = None
+                            raise HttpError(403, "A confirmação expirou. Revise os campos e salve novamente.")
+                        raise HttpError(403, "Abra o formulário novamente para concluir a ação.")
+                    location = _mutation(backend, action, form, username)
+                except (HttpError, sqlite3.OperationalError) as error:
+                    if action != "settings":
+                        raise
+                    if isinstance(error, HttpError):
+                        code, message = error.status, str(error)
+                    else:
+                        code, message = 503, "A fila está indisponível. Tente salvar novamente em instantes."
+                    content = settings_view(backend.get_settings(), csrf, allow_settings, form=form, error=message)
+                    body = page("Configuração", content, "/configuracao", allow_actions, allow_settings,
+                                radar_enabled=radar_enabled).encode("utf-8")
+                else:
+                    code, body = 303, b""
+                    headers.append(("Location", location))
             elif method in ("GET", "HEAD"):
-                if path == "/radar/visto" and radar_enabled:
+                if path == "/configuracao":
+                    params = _params(query, 4)
+                    submitted = params.get("submitted", "")
+                    if submitted and not _valid_edition_id(submitted):
+                        raise HttpError(400, "Solicitação inválida.")
+                    job = backend.get_settings_job(int(submitted)) if submitted else None
+                    check = params.get("check", "0")
+                    auto_check = bool(job and job["status"] in SETTINGS_PENDING and check in ("0", "1", "2", "3"))
+                    if auto_check:
+                        headers.append(("Refresh", f"2; url=/configuracao?submitted={submitted}&check={int(check) + 1}"))
+                    error = "Solicitação de configuração não encontrada." if submitted and job is None else None
+                    content = settings_view(backend.get_settings(), csrf, allow_settings, job, error=error)
+                    body = page("Configuração", content, path, allow_actions, allow_settings,
+                                radar_enabled=radar_enabled).encode("utf-8")
+                elif path == "/radar/visto" and radar_enabled:
                     at = backend.radar(7, "").get("generated_at")
                     if method == "GET" and type(at) is int:
                         headers.append(("Set-Cookie", f"hn_radar_seen={at}; Path=/radar; Max-Age=604800; Secure; HttpOnly; SameSite=Lax"))
@@ -411,7 +444,7 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                         radar_since = int(cookies["hn_radar_seen"].value) if "hn_radar_seen" in cookies else 0
                     except (ValueError, CookieError):
                         radar_since = 0
-                    title, content = _read(backend, path, env.get("QUERY_STRING", ""), csrf, allow_actions, allow_settings, radar_enabled, save_draft, radar_since)
+                    title, content = _read(backend, path, query, csrf, allow_actions, radar_enabled, save_draft, radar_since)
                     body = page(title, content, path, allow_actions, allow_settings, radar_enabled=radar_enabled).encode("utf-8")
             else:
                 headers.append(("Allow", "GET, HEAD, POST"))

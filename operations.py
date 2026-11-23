@@ -429,10 +429,13 @@ class Store:
         ]
 
     def get_settings_job(self, id):
-        return _row(self._one(
-            "SELECT id, status, error FROM jobs WHERE id = ? AND action = 'settings'",
+        job = _row(self._one(
+            "SELECT id, status, error, args FROM jobs WHERE id = ? AND action = 'settings'",
             (id,),
-        ))
+        ), 'args')
+        if job is not None:
+            job['config'] = (job.pop('args') or {}).get('config')
+        return job
 
     def recover_orphans(self):
         """Recover operations left in progress. Caller must hold the lock."""

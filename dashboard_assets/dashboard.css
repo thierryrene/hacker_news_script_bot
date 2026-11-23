@@ -66,6 +66,8 @@ tr + tr td, tbody tr:first-child td { border-top:1px solid var(--line); }
 .conversation { border-inline-start:3px solid var(--line); padding:.4rem .75rem; background:#f5f7f2; }
 .conversation p { margin:0; }
 .notice { background:#dceee2; color:#1d5136; padding:.7rem 1rem; border-radius:.4rem; }
+.notice.settings-error { background:#fee4e2; color:#821d24; }
+.notice.settings-pending { background:#fff0d2; color:#633b12; }
 @media (max-width:58rem) { .filters { grid-template-columns: repeat(2,minmax(0,1fr)); } .filters button { justify-self:start; } }
 @media (max-width:42rem) { .grid { grid-template-columns:1fr; } .bar nav { order:3; width:100%; } .bar { gap:.3rem .75rem; } }
 @media (max-width:24rem) { .filters { grid-template-columns:1fr; } .facts { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } }

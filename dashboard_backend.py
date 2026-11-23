@@ -36,10 +36,12 @@ def _next_run():
 
 
 class DashboardBackend:
-    def __init__(self, allow_actions=False, path=None, timer=None, *, allow_settings=False, gemini_only=False, radar_directory=None):
+    def __init__(self, allow_actions=False, path=None, timer=None, *, allow_settings=False,
+                 gemini_only=False, gemini_models=None, radar_directory=None):
         self.allow_actions = allow_actions
         self.allow_settings = allow_settings or allow_actions
         self.gemini_only = gemini_only
+        self.gemini_models = gemini_models
         self.radar_directory = Path(radar_directory) if radar_directory else None
         self.path = path
         self.timer = timer or _next_run
@@ -192,21 +194,27 @@ class DashboardBackend:
     def get_settings_job(self, job_id):
         return self._read().get_settings_job(job_id)
 
-    def _providers(self):
+    def _providers(self, config):
         providers = {
             key: {'label': value['label'], 'models': value['models']}
             for key, value in settings.PROVIDERS.items()
         }
-        if not self.gemini_only:
-            return providers
-        return {'gemini': providers['gemini']}
+        if self.gemini_models is not None:
+            catalog = {item['id']: item for item in providers['gemini']['models']}
+            offered = [catalog[model] for model in self.gemini_models if model in catalog]
+            active = config.get('llm_model') if config.get('llm_provider') == 'gemini' else None
+            if active in catalog and active not in self.gemini_models:
+                offered.append({**catalog[active], 'label': f"{catalog[active]['label']} · modelo ativo"})
+            providers['gemini']['models'] = offered
+        return {'gemini': providers['gemini']} if self.gemini_only else providers
 
     def get_settings(self):
         store = self._read()
         stats = (store.latest_run_with_stats() or {}).get('stats') or {}
+        config = configuration(store, defaults=stats.get('active_config'))
         return {
-            'config': configuration(store, defaults=stats.get('active_config')),
-            'providers': self._providers(),
+            'config': config,
+            'providers': self._providers(config),
             'configured': stats.get('configured', {}),
         }
 
@@ -237,7 +245,7 @@ class DashboardBackend:
             if not isinstance(args.get('config'), dict):
                 raise ValueError('Configuração inválida.')
             config = validated_config(args['config'])
-            allowed = self._providers().get(config['llm_provider'], {}).get('models', [])
+            allowed = self.get_settings()['providers'].get(config['llm_provider'], {}).get('models', [])
             if config['llm_model'] not in {model['id'] for model in allowed}:
                 raise ValueError('Modelo indisponível neste painel.')
             sanitized['config'] = config

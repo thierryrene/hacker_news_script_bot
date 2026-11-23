@@ -417,7 +417,9 @@ _SETTINGS_FAILURES = {
     "A credencial do provedor ainda não está configurada no servidor.": "O provedor escolhido não tem credencial configurada.",
     "Ative um canal com credenciais configuradas no servidor.": "Ative pelo menos um canal com credenciais configuradas.",
     "Mantenha pelo menos um canal ativo.": "Mantenha pelo menos um canal ativo.",
+    "Selecione um modelo válido do provedor.": "O modelo escolhido não está disponível no servidor.",
 }
+SETTINGS_PENDING = ("pending", "queued", "running")
 
 
 def _settings_feedback(job):
@@ -425,53 +427,71 @@ def _settings_feedback(job):
         return ""
     status = job.get("status")
     if status == "completed":
-        message = "Aplicada. O formulário mostra a configuração ativa."
-        extra = ""
-    elif status in ("pending", "queued", "running"):
-        message = "Recebida. A solicitação aguarda a confirmação na fila."
-        extra = f' <a href="/configuracao?submitted={int(job["id"])}">Atualizar status</a>'
-    else:
+        return '<p class="notice" role="status">Configuração aplicada.</p>'
+    if status in SETTINGS_PENDING:
+        return (f'<p class="notice settings-pending" role="status">Aguardando aplicação pelo servidor. '
+                f'<a href="/configuracao?submitted={int(job["id"])}&amp;check=4">Atualizar status</a> · '
+                '<a href="/configuracao">Ver configuração ativa</a></p>')
+    if status == "failed":
         reason = _SETTINGS_FAILURES.get(job.get("error"), "Verifique a configuração e tente novamente.")
-        message = f"Recusada. {reason}" if status == "failed" else "Aplicação incerta. Confira os valores ativos antes de tentar novamente."
-        extra = ""
-    return f'<p class="notice" role="status">{e(message)}{extra}</p>'
+        return f'<p class="notice settings-error" role="alert">Configuração não aplicada. {e(reason)}</p>'
+    return ('<p class="notice settings-error" role="alert">Aplicação incerta. '
+            'Confira os valores ativos antes de salvar novamente.</p>')
 
 
-def settings_view(data, token, allow_actions, job=None):
-    config, providers = data["config"], data["providers"]
+def settings_view(data, token, allow_actions, job=None, *, form=None, error=None):
+    active, providers = data["config"], data["providers"]
+    pending = bool(job and job.get("status") in SETTINGS_PENDING)
+    config = active
+    if job and (pending or job.get("status") == "failed") and job.get("config"):
+        config = job["config"]
+    selected = f'{config.get("llm_provider", "")}|{config.get("llm_model", "")}'
+    if form is not None:
+        selected = form.get("model", "")
+        config = {name: form.get(name, "")[:24] for name in ("min_score", "max_posts")}
+        config.update({f"{key}_enabled": form.get(f"{key}_enabled") == "on" for key in CHANNELS})
     configured = data["configured"]
     flags = {True: "Configurada", False: "Ausente", None: "Sem verificação"}
     credentials = "".join(
         f"<dt>{e(label)}</dt><dd>{flags.get(configured.get(key), 'Sem verificação')}</dd>"
         for key, label in {**{key: value["label"] for key, value in providers.items()}, **CHANNELS}.items()
     )
-    active = f'{config.get("llm_provider", "")}|{config.get("llm_model", "")}'
     options = []
+    selected_available = False
     for key, provider in providers.items():
         models = []
         for model in provider.get("models", []):
             value = f'{key}|{model["id"]}'
-            models.append(f'<option value="{e(value)}"{" selected" if value == active else ""}>{e(model["label"])}</option>')
+            matches = value == selected
+            selected_available |= matches
+            models.append(f'<option value="{e(value)}"{" selected" if matches else ""}>{e(model["label"])}</option>')
         options.append(f'<optgroup label="{e(provider["label"])}">{"".join(models)}</optgroup>')
+    if not selected_available:
+        options.insert(0, '<option value="" selected disabled>Selecione um modelo disponível</option>')
     model_label = "Modelo Gemini" if list(providers) == ["gemini"] else "Provedor e modelo"
     channels = "".join(
         f'<label class="checkbox"><input type="checkbox" name="{key}_enabled"'
         f'{" checked" if config.get(f"{key}_enabled") is True else ""}>{label}</label>'
         for key, label in CHANNELS.items()
     )
+    alert = f'<p class="notice settings-error" role="alert">{e(error)}</p>' if error else ""
+    editable = allow_actions and not pending
+    button = '<button type="submit">Salvar configuração</button>' if editable else ""
     return f"""<div class="grid grid-cols-1! gap-4! md:grid-cols-2!"><section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Geração e canais</h2>
-{_settings_feedback(job)}
+{alert}{_settings_feedback(job)}
+<p class="meta">Modelo ativo <code>{e(active.get("llm_model"))}</code></p>
 <form method="post" action="/acao/settings">
 <input type="hidden" name="csrf" value="{e(token) if allow_actions else ''}">
 <input type="hidden" name="request_id" value="{secrets.token_hex(16)}">
-<fieldset class="stack"{"" if allow_actions else " disabled"}>
+<fieldset class="stack"{"" if editable else " disabled"}>
 <label>{model_label}<select name="model" required>{"".join(options)}</select></label>
-<label>Notícias com pontuação acima de<input name="min_score" type="number" min="0" max="10000" value="{number(config.get("min_score"))}" required></label>
-<label>Máximo de notícias<input name="max_posts" type="number" min="1" max="15" value="{number(config.get("max_posts"))}" required></label>
+<label>Notícias com pontuação acima de<input name="min_score" type="number" min="0" max="10000" value="{e(config.get("min_score"))}" required></label>
+<label>Máximo de notícias por edição<input name="max_posts" type="number" min="1" max="15" value="{e(config.get("max_posts"))}" required></label>
+<p class="meta">Mantenha pelo menos um canal com credenciais configuradas.</p>
 {channels}
-{"<button>Salvar configuração</button>" if allow_actions else ""}
+{button}
 </fieldset></form></section>
-<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Credenciais</h2><dl class="facts">{credentials}</dl></section></div>"""
+<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Credenciais</h2><p class="meta">Verificadas na última execução registrada.</p><dl class="facts">{credentials}</dl></section></div>"""
 
 
 def _job_edition(job):

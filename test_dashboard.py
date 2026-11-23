@@ -197,7 +197,15 @@ class DashboardTest(unittest.TestCase):
                   'telegram_enabled': 'on', 'model': 'gemini|m'}
         bad_model = self.request('/acao/settings', method='POST', fields={**fields, 'model': 'gemini|outro'})
         self.assertEqual(bad_model['status'], 400)
-        self.assertEqual(self.request('/acao/settings', method='POST', fields={**fields, 'max_posts': '999'})['status'], 400)
+        self.assertIn('value="" selected disabled', bad_model['body'])
+        invalid = self.request('/acao/settings', method='POST', fields={**fields, 'max_posts': '999'})
+        self.assertEqual(invalid['status'], 400)
+        self.assertIn('value="999"', invalid['body'])
+        self.assertIn('para o máximo de notícias', invalid['body'])
+        no_channels = self.request('/acao/settings', method='POST', fields={**fields, 'telegram_enabled': ''})
+        self.assertEqual(no_channels['status'], 400)
+        self.assertIn('role="alert">Mantenha pelo menos um canal ativo.', no_channels['body'])
+        self.assertEqual(self.backend.jobs, [])
         self.assertEqual(self.request('/acao/settings', method='POST', fields=fields)['status'], 303)
         config = self.backend.calls[-1][2]['config']
         self.assertTrue(config['telegram_enabled'])
@@ -212,6 +220,28 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(self.request('/acao/retry', method='POST', fields={**fields, 'channel': 'whatsapp'})['status'], 409)
         self.assertEqual(self.request('/acao/retry', method='POST', fields=fields)['status'], 303)
         self.assertEqual(self.backend.calls[-1][2]['channel'], 'telegram')
+
+    def test_settings_restore_fields_after_expired_csrf_and_reject_cross_site(self):
+        self.app = self._create(allow_actions=True)
+        fields = {**self.fields('/configuracao', 'settings'), 'min_score': '62',
+                  'max_posts': '11', 'whatsapp_enabled': 'on', 'model': 'gemini|m'}
+        self.app = self._create(allow_actions=True)
+        headers = {'HTTP_ORIGIN': 'null', 'HTTP_SEC_FETCH_SITE': 'same-origin'}
+        expired = self.request('/acao/settings', method='POST', fields=fields, headers=headers)
+        self.assertEqual(expired['status'], 403)
+        self.assertIn('A confirmação expirou.', expired['body'])
+        self.assertIn('value="62"', expired['body'])
+        self.assertIn('value="11"', expired['body'])
+        self.assertIn('name="whatsapp_enabled" checked', expired['body'])
+        self.assertEqual(self.backend.jobs, [])
+
+        fields.update(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', expired['body']))
+        for site in ('cross-site', 'same-site', ''):
+            result = self.request('/acao/settings', method='POST', fields=fields,
+                                  headers={**headers, 'HTTP_SEC_FETCH_SITE': site})
+            self.assertEqual(result['status'], 403)
+        self.assertEqual(self.backend.jobs, [])
+        self.assertEqual(self.request('/acao/settings', method='POST', fields=fields, headers=headers)['status'], 303)
 
 
 if __name__ == '__main__':
