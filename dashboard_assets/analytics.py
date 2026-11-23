@@ -1,5 +1,6 @@
-"""Visualizações do relatório, renderizadas sem bibliotecas de gráficos."""
+"""Visualizações do relatório, com gráficos e valores acessíveis."""
 
+import json
 from html import escape
 
 from dashboard_analytics import REPORT_WINDOWS
@@ -29,6 +30,13 @@ def _empty(text):
     return f'<p class="insight-empty">{escape(text)}</p>'
 
 
+def _chart(kind, title, labels, series, fallback):
+    payload = escape(json.dumps(dict(kind=kind, labels=labels, series=series), ensure_ascii=False))
+    return (f'<div hidden class="chart-frame chart-{kind}" data-chart="{payload}">'
+            f'<canvas role="img" aria-label="{title}"></canvas></div>'
+            f'<details open><summary>Consultar dados de {title.lower()}</summary>{fallback}</details>')
+
+
 def _trend(report):
     periods = report["periods"]
     maximum = max(p["articles"] for p in periods)
@@ -50,7 +58,7 @@ def _trend(report):
         )
         rows.append(f'<tr><th scope="row">{interval}</th><td>{count(period["editions"])}</td>'
                     f'<td>{count(articles)}</td></tr>')
-    return (
+    fallback = (
         f'<div class="trend-area"><div class="trend-scale" aria-hidden="true">'
         f'<span>{count(maximum)}</span><span>0</span></div>'
         f'<ol class="trend-plot" tabindex="0" aria-label="Volume de notícias, escala de 0 a {count(maximum)}">'
@@ -60,6 +68,11 @@ def _trend(report):
           '<th scope="col">Notícias</th></tr></thead><tbody>'
         + "".join(rows) + '</tbody></table></div></details>'
     )
+
+    labels = [p["start"].strftime("%d/%m") if p["start"] == p["end"] else
+              f'{p["start"]:%d/%m}–{p["end"]:%d/%m}' for p in periods]
+    return _chart("volume", "Volume de notícias", labels,
+                  [("Notícias", [p["articles"] for p in periods])], fallback)
 
 
 def _topics(topics):
@@ -71,7 +84,10 @@ def _topics(topics):
         safe_topic = escape(topic)
         bars.append(f"""<li><div><span>{safe_topic}</span><strong>{count(value)}</strong></div>
 <progress max="{maximum}" value="{value}" aria-label="{safe_topic}: {count(value)} notícias"></progress></li>""")
-    return f'<ol class="topic-bars">{"".join(bars)}</ol>'
+    fallback = f'<ol class="topic-bars">{"".join(bars)}</ol>'
+
+    return _chart("topics", "Temas mais frequentes", [t for t, _ in topics],
+                  [("Notícias", [n for _, n in topics])], fallback)
 
 
 def _channels(channels):
@@ -92,7 +108,12 @@ def _channels(channels):
         else:
             body = '<p class="muted">Sem partes registradas no período.</p>'
         rows.append(f'<li><div class="report-row"><strong>{label}</strong><span>{percent(states["accepted"], total)}</span></div>{body}</li>')
-    return f'<ul class="delivery-bars">{"".join(rows)}</ul>'
+    fallback = f'<ul class="delivery-bars">{"".join(rows)}</ul>'
+
+    if not any(sum(channels[key].values()) for key in CHANNEL_LABELS):
+        return fallback
+    series = [(label, [channels[key][state] for key in CHANNEL_LABELS]) for state, label in DELIVERY_LABELS.items()]
+    return _chart("channels", "Entregas por canal", list(CHANNEL_LABELS.values()), series, fallback)
 
 
 def _ranked_articles(articles):
@@ -103,6 +124,29 @@ def _ranked_articles(articles):
         rows.append(f"""<li><a href="https://news.ycombinator.com/item?id={post['id']}" rel="noopener noreferrer">{escape(post['title'])}</a>
 <strong>{count(post['score'])} pts</strong><small>{count(post['comments'])} comentários</small></li>""")
     return f'<ol class="ranked-articles">{"".join(rows)}</ol>'
+
+
+def _editorial_charts(report):
+    dates = [p["start"].strftime("%d/%m") for p in report["periods"]]
+    trends = report.get("topic_trends", [])
+    trend = _empty("Ainda não há notícias com temas para comparar.")
+    if trends:
+        headings = "".join(f"<th>{escape(name)}</th>" for name, _ in trends)
+        rows = []
+        for i, day in enumerate(dates):
+            cells = "".join(f"<td>{values[i]:g}%</td>" if values[i] is not None else "<td>—</td>"
+                            for _, values in trends)
+            rows.append(f"<tr><th>{day}</th>{cells}</tr>")
+        table = f'<div class="table"><table><thead><tr><th>Início</th>{headings}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+        trend = _chart("line", "Participação dos temas", dates, trends, table)
+    posts = report.get("discussed", [])
+    discussion = _empty("Ainda não há comentários registrados nas notícias deste período.")
+    if posts:
+        points = [{"x": p["score"], "y": p["comments"], "title": p["title"]} for p in posts]
+        discussion = _chart("scatter", "Discussões em destaque", [], [("Notícias", points)], _ranked_articles(posts))
+    return f"""<section><h2>Pautas para a newsletter</h2><div class="report-grid">
+<figure class="card report-card"><figcaption><h3>Participação dos temas</h3><p>Percentual de notícias únicas por intervalo para os três temas mais frequentes. Uma notícia pode ter vários temas. Lacunas indicam ausência de notícias.</p></figcaption>{trend}</figure>
+<figure class="card report-card"><figcaption><h3>Discussões em destaque</h3><p>Até 12 notícias com mais comentários. Compare a pontuação com o tamanho da discussão e consulte os dados para abrir a pauta no Hacker News.</p></figcaption>{discussion}</figure></div></section>"""
 
 
 def analytics_view(report):
@@ -153,5 +197,6 @@ def analytics_view(report):
 <section class="card report-card"><h3>Destaques por pontuação</h3>
 <p class="report-caption">Pontuação e comentários da última aparição de cada notícia no período.</p>{_ranked_articles(report["top_articles"])}</section>
 </div>
+{_editorial_charts(report)}
 <p class="report-footnote"><strong>Operação no período</strong> · {count(report['runs'])} execuções · duração mediana {med}</p>
 </section>"""

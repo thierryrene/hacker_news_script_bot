@@ -38,13 +38,16 @@ def build_report(store, days, *, today=None):
          "articles": 0, "editions": 0}
         for i in range(0, days, step)
     ]
+    period_posts = [set() for _ in periods]
+    period_topics = [defaultdict(set) for _ in periods]
     latest_posts = {}
     topics = defaultdict(set)
     topic_labels = {}
     previews = 0
     for edition in editions:
         day = datetime.fromisoformat(edition["created_at"]).astimezone(BRASILIA).date()
-        period = periods[(day - first_day).days // step]
+        bucket = (day - first_day).days // step
+        period = periods[bucket]
         period["editions"] += 1
         previews += edition["status"] in ("draft", "draft_degraded")
         for item in edition["items"] or ():
@@ -53,6 +56,7 @@ def build_report(store, days, *, today=None):
             if not post_id:
                 continue
             period["articles"] += 1
+            period_posts[bucket].add(post_id)
             # As edições vêm em ordem cronológica. Use a pontuação mais recente.
             latest_posts[post_id] = {
                 "id": post_id, "title": post.get("title") or "Sem título",
@@ -65,6 +69,7 @@ def build_report(store, days, *, today=None):
                 if label:
                     key = label.casefold()
                     topics[key].add(post_id)
+                    period_topics[bucket][key].add(post_id)
                     topic_labels.setdefault(key, label)
 
     channel_totals = {channel: Counter() for channel in CHANNELS}
@@ -84,13 +89,18 @@ def build_report(store, days, *, today=None):
         if run["status"] != "running" and elapsed is not None and elapsed >= 0:
             durations.append(elapsed)
 
+    ranked_topics = sorted(topics, key=lambda k: (-len(topics[k]), k))
     return {
+        "topic_trends": [(topic_labels[key], [round(100 * len(bucket[key]) / len(posts), 1) if posts else None
+                         for bucket, posts in zip(period_topics, period_posts)]) for key in ranked_topics[:3]],
+        "discussed": sorted((p for p in latest_posts.values() if p["comments"]),
+                            key=lambda p: (-p["comments"], -p["score"], p["id"]))[:12],
         "days": days, "start": first_day, "end": today, "periods": periods,
         "editions": len(editions), "previews": previews, "unique_articles": len(latest_posts),
         "article_entries": sum(period["articles"] for period in periods),
         "top_topics": [
             (topic_labels[key], len(topics[key]))
-            for key in sorted(topics, key=lambda k: (-len(topics[k]), k))[:6]
+            for key in ranked_topics[:6]
         ],
         "top_articles": sorted(latest_posts.values(), key=lambda p: (-p["score"], p["id"]))[:5],
         "channels": channel_totals, "runs": len(runs),

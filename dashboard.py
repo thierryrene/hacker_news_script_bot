@@ -30,6 +30,7 @@ BRASILIA = ZoneInfo("America/Sao_Paulo")
 EDITION_ID = re.compile(r"[1-9][0-9]{0,18}\Z")
 REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 STYLE = Path(__file__).with_name("dashboard_assets").joinpath("dashboard.css")
+CHART_INTEGRITY = "sha384-b0GXujLkk9eYYSmcSfoyZbfyElGAQnDyY0skCHSG6w3JgTMFnz11ggrTAr7seu9f"
 TAILWIND_URL = "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.1.17"
 TAILWIND_INTEGRITY = "sha384-LkHktCFpS+fBoOMK5nyyLPSepq0+mMDcyFbRwtjdRhniESKQr2zHISLMBizGu6zt"
 TAILWIND_SCRIPT = (
@@ -303,6 +304,11 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
         asset.read_bytes() for asset in sorted(STYLE.parent.glob("*_ux.css"))
     ])
     css_hash = base64.b64encode(hashlib.sha256(style).digest()).decode('ascii')
+    chart_init = STYLE.with_name('charts.js').read_bytes()
+    chart_hash = base64.b64encode(hashlib.sha256(chart_init).digest()).decode('ascii')
+    chart_scripts = (f'<script defer crossorigin="anonymous" integrity="{CHART_INTEGRITY}" '
+                     'src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js"></script>').encode()
+    chart_scripts += b'<script>' + chart_init + b'</script>'
     stylesheet = b'<style>' + style + b'</style>'
 
     drafts = OrderedDict()
@@ -317,7 +323,7 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
     def app(env, start_response):
         headers = [
             ("Cache-Control", "no-store"),
-            ("Content-Security-Policy", f"default-src 'none'; style-src 'sha256-{css_hash}'; style-src-elem 'unsafe-inline'; script-src '{TAILWIND_INTEGRITY}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
+            ("Content-Security-Policy", f"default-src 'none'; style-src 'sha256-{css_hash}'; style-src-elem 'unsafe-inline'; script-src '{TAILWIND_INTEGRITY}' '{CHART_INTEGRITY}' 'sha256-{chart_hash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
             ("Referrer-Policy", "same-origin"),
@@ -458,7 +464,7 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                         path, allow_actions, allow_settings, radar_enabled=radar_enabled).encode("utf-8")
 
         if content_type.startswith('text/html') and body:
-            body = body.replace(b'<link rel="stylesheet" href="/painel.css">', stylesheet + TAILWIND_SCRIPT, 1)
+            body = body.replace(b'<link rel="stylesheet" href="/painel.css">', stylesheet + TAILWIND_SCRIPT + (chart_scripts if path == "/" and code == 200 else b""), 1)
         headers.extend([("Content-Type", content_type), ("Content-Length", str(len(body)))])
         start_response(f"{code} {HTTPStatus(code).phrase}", headers)
         return [] if method == "HEAD" else [body]

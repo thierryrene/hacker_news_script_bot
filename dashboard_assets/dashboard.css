@@ -242,3 +242,6 @@ tr + tr td, tbody tr:first-child td { border-top:1px solid var(--line); }
 /* Grid columns may shrink without letting a wide table expand the document. */
 main.wrap, main .card, main .table { min-inline-size: 0; }
 main .table { max-inline-size: 100%; }
+.chart-frame { position:relative; height:15rem; min-width:0; margin-block:.75rem; }
+.chart-topics { height:19rem; }
+.chart-frame + details > summary { cursor:pointer; color:var(--green); }
