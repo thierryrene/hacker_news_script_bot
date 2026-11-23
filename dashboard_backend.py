@@ -10,6 +10,7 @@ import subprocess
 
 import settings
 from dashboard_analytics import build_report
+from dashboard_editorial import build_editorial
 from operations import Store
 from runtime_config import CHANNELS, configuration, validated_config
 
@@ -131,6 +132,9 @@ class DashboardBackend:
             'channels': channels,
             'jobs': store.list_jobs(limit=5),
         }
+
+    def editorial(self, days):
+        return build_editorial(self._read(), days, self.radar(7, ""))
 
     def analytics(self, days):
         return build_report(self._read(), days)

@@ -15,6 +15,8 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 from zoneinfo import ZoneInfo
 
 from dashboard_analytics import REPORT_WINDOWS
+from dashboard_editorial import WINDOWS as EDITORIAL_WINDOWS, markdown_draft
+from dashboard_assets.editorial import editorial_view
 from dashboard_assets.views import (
     CHANNELS, DRAFT_STATUSES, HttpError, can_retry, detail_view, history_view, home_view, jobs_view,
     page, settings_view, weekly_view,
@@ -177,7 +179,17 @@ def _valid_edition_id(value):
     return EDITION_ID.fullmatch(value) and int(value) <= 2**63 - 1
 
 
+def _editorial_report(backend, query):
+    windows = {str(days): days for days in EDITORIAL_WINDOWS}
+    days = _params(query, 2).get("dias", "7")
+    if days not in windows:
+        raise HttpError(400, "Selecione 7, 14 ou 30 dias.")
+    return backend.editorial(windows[days])
+
+
 def _read(backend, path, query, csrf, allow_actions, allow_settings, radar_enabled=False):
+    if path == "/newsletter":
+        return "Newsletter", editorial_view(_editorial_report(backend, query))
     if path == "/radar" and radar_enabled:
         from dashboard_assets.radar import RADAR_PERIODS, radar_view
 
@@ -273,6 +285,11 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
             elif method in ("GET", "HEAD"):
                 if path == "/painel.css":
                     content_type, body = "text/css; charset=utf-8", style
+                elif path == "/newsletter.md":
+                    report = _editorial_report(backend, env.get("QUERY_STRING", ""))
+                    content_type = "text/markdown; charset=utf-8"
+                    headers.append(("Content-Disposition", f'attachment; filename="hn-fastdigest-{report["end"]}-{report["days"]}d.md"'))
+                    body = markdown_draft(report).encode("utf-8")
                 else:
                     title, content = _read(backend, path, env.get("QUERY_STRING", ""), csrf, allow_actions, allow_settings, radar_enabled)
                     body = page(title, content, path, allow_actions, allow_settings, radar_enabled=radar_enabled).encode("utf-8")

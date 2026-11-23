@@ -229,7 +229,7 @@ class Store:
             conn.execute('BEGIN')
             editions = [
                 _row(row, 'items') for row in conn.execute(
-                    """SELECT status, created_at, json_extract(content, '$.items') AS items
+                    """SELECT id, status, created_at, json_extract(content, '$.items') AS items
                        FROM editions WHERE created_at >= ? AND created_at < ?
                        ORDER BY created_at, id""",
                     (start, end),
