@@ -118,6 +118,8 @@ def analytics_view(report):
     accepted = sum(channel["accepted"] for channel in totals)
     parts = sum(sum(channel.values()) for channel in totals)
     hits, checks = report["cache_hits"], report["cache_checks"]
+    entries = report["article_entries"]
+    repeats = entries - report["unique_articles"]
     kpis = "".join((
         _metric("Notícias únicas", count(report["unique_articles"]),
                 f'{count(report["article_entries"])} aparições nas edições'),
@@ -125,6 +127,8 @@ def analytics_view(report):
                 f'{count(report["previews"])} ainda em prévia'),
         _metric("Partes aceitas", percent(accepted, parts),
                 f"{count(accepted)} de {count(parts)} registradas" if parts else "Sem entregas registradas"),
+        _metric("Repetição de notícias", percent(repeats, entries),
+                f"{count(repeats)} de {count(entries)} aparições repetem uma notícia no período"),
         _metric("Uso do cache", percent(hits, checks),
                 f"{count(hits)} de {count(checks)} consultas" if checks else "Sem consultas registradas"),
     ))

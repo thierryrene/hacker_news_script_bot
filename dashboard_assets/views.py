@@ -186,8 +186,8 @@ def home_view(overview, token, allow_actions, report):
             f'<ul class="home-delivery" aria-label="Entregas desta edição">{"".join(results)}</ul>'
         )
     preview = action_form("preview", token, ACTIONS["preview"]) if allow_actions else ""
-    latest = f"""<section class="card home-latest"><h2>{emoji("📰")}Última edição</h2>{edition_body}
-<p class="muted">{emoji("📅")}Próximo envio previsto: <strong>{when(overview.get("next_run"))}</strong></p>{preview}</section>"""
+    latest = f"""<details class="card home-fold"><summary>{emoji("📰")}Última edição</summary><div class="home-latest">{edition_body}
+<p class="muted">{emoji("📅")}Próximo envio previsto: <strong>{when(overview.get("next_run"))}</strong></p>{preview}</div></details>"""
 
     items = []
     for item in readings[:3]:
@@ -210,7 +210,7 @@ def home_view(overview, token, allow_actions, report):
     if items or signal_html:
         intro = f'<p>{e(content["intro"])}</p>' if content.get("intro") else ""
         links = f'<ol class="home-readings">{"".join(items)}</ol>' if items else ""
-        brief = f'<section class="card home-brief"><h2>Hoje em 90 segundos</h2>{intro}{links}{signal_html}</section>'
+        brief = f'<details class="card home-fold"><summary>Hoje em 90 segundos</summary><div class="home-brief">{intro}{links}{signal_html}</div></details>'
     channels = overview.get("channels") or {}
     cards = []
     for key, label in CHANNELS.items():
