@@ -4,7 +4,7 @@ import re
 import secrets
 from datetime import datetime
 from html import escape
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from dashboard_assets.analytics import analytics_view
@@ -151,10 +151,60 @@ def _delivery_note(channel, status, error):
 
 def home_view(overview, token, allow_actions, report):
     edition = overview.get("latest_edition")
-    recent = '<p class="muted">Nenhuma edição registrada.</p>'
+    content = (edition or {}).get("content") or {}
+    readings = content.get("items") or []
+    current = overview.get("edition_channels") or {}
+    results = []
     if edition:
-        recent = (f'<p>{badge(edition.get("status"))}</p><p>{when(edition.get("created_at"))}</p>'
-                  f'<a class="button secondary" href="{edition_href(edition)}">Abrir edição</a>')
+        for key, label in CHANNELS.items():
+            channel = current.get(key) or {}
+            status, accepted, total = channel.get("status"), channel.get("accepted", 0), channel.get("total", 0)
+            note = _delivery_note(key, status, channel.get("error")) or ""
+            if note.startswith("WhatsApp desconectado"):
+                result = "Desconectado"
+            elif total:
+                result = f"{accepted}/{total} partes aceitas"
+                if status != "accepted":
+                    result += f" · {STATUS.get(status, 'Em avaliação')}"
+            else:
+                result = STATUS.get(status, "Sem envio")
+            issue = ' class="home-issue"' if status in ("partial", "uncertain", "failed") else ""
+            results.append(f'<li><strong>{label}</strong><span{issue}>{e(result)}</span></li>')
+    edition_body = '<p class="muted">Nenhuma edição disponível para leitura.</p>'
+    if edition:
+        count_label = "notícia" if len(readings) == 1 else "notícias"
+        content_status = " · Conteúdo parcial" if content.get("degraded") is True else ""
+        edition_body = (
+            f'<p class="muted">{when(edition.get("created_at"))} · {len(readings)} {count_label}{content_status}</p>'
+            f'<a class="button" href="{edition_href(edition)}">Abrir edição</a>'
+            f'<ul class="home-delivery" aria-label="Entregas desta edição">{"".join(results)}</ul>'
+        )
+    preview = action_form("preview", token, ACTIONS["preview"]) if allow_actions else ""
+    latest = f"""<section class="card home-latest"><h2>Última edição</h2>{edition_body}
+<p class="muted">Próximo envio previsto: <strong>{when(overview.get("next_run"))}</strong></p>{preview}</section>"""
+
+    items = []
+    for item in readings[:3]:
+        post = item.get("post") or {}
+        summary = (item.get("summary") or {}).get("tldr") or ""
+        title = e(post.get("title") or "Sem título")
+        post_id = post.get("id")
+        if type(post_id) is int and post_id > 0:
+            title = f'<a href="https://news.ycombinator.com/item?id={post_id}">{title}</a>'
+        items.append(f'<li><strong>{title}</strong><p>{e(summary)}</p></li>')
+    signal = overview.get("brief_signal")
+    signal_html = ""
+    if signal:
+        signal_url = "/radar/sinal/" + quote(str(signal["id"]), safe="") if signal.get("id") else "/radar"
+        signal_html = (
+            f'<div class="home-signal"><h3>Sinal do Radar: {e(signal.get("title"))}</h3>'
+            f'<p>{e(signal.get("fact") or "Em acompanhamento.")}</p><a href="{signal_url}">Ver evidência</a></div>'
+        )
+    brief = ""
+    if items or signal_html:
+        intro = f'<p>{e(content["intro"])}</p>' if content.get("intro") else ""
+        links = f'<ol class="home-readings">{"".join(items)}</ol>' if items else ""
+        brief = f'<section class="card home-brief"><h2>Hoje em 90 segundos</h2>{intro}{links}{signal_html}</section>'
     channels = overview.get("channels") or {}
     cards = []
     for key, label in CHANNELS.items():
@@ -166,12 +216,10 @@ def home_view(overview, token, allow_actions, report):
         cards.append(f"""<article class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h3>{label}</h3><p>{badge(channel.get("status"))}</p>
 <dl class="facts"><dt>Último resultado</dt><dd>{when(channel.get("last_at"))}</dd>{parts}</dl>
 {f'<p class="muted">{e(note)}</p>' if note else ''}</article>""")
-    preview = action_form("preview", token, ACTIONS["preview"]) if allow_actions else ""
-    return f"""<div class="strip rounded-xl border! border-orange-200! bg-orange-50 px-4! py-3!"><p><strong>Próximo horário</strong> {when(overview.get("next_run"))}</p>{preview}</div>
+    return f"""{latest}{brief}
 {analytics_view(report)}
 <div class="report-heading operation-heading"><h2>Última operação</h2></div>
-<div class="grid grid-cols-1! gap-4! md:grid-cols-2!"><section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Última execução</h2>{_run_summary(overview.get("latest_run"))}</section>
-<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Última edição</h2>{recent}</section></div>
+<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Última execução</h2>{_run_summary(overview.get("latest_run"))}</section>
 <section><h2>Último resultado por canal</h2><div class="grid grid-cols-1! gap-4! md:grid-cols-2!">{"".join(cards)}</div></section>"""
 
 
@@ -190,7 +238,7 @@ def history_view(editions, filters):
         rows = "".join(f"""<tr><td><a href="{edition_href(edition)}">{when(edition.get("created_at"))}</a></td>
 <td>{badge(edition.get("status"))}</td>
 <td>{e(edition.get("model") or "—")}</td></tr>""" for edition in editions)
-        table = (f'<div class="table rounded-xl! border-slate-200! shadow-sm!"><table><thead><tr><th scope="col">Edição (Brasília)</th>'
+        table = (f'<div class="table reading-table rounded-xl! border-slate-200! shadow-sm!" tabindex="0" role="region" aria-label="Histórico de edições"><table><thead><tr><th scope="col">Edição (Brasília)</th>'
                  f'<th scope="col">Estado</th><th scope="col">Modelo</th></tr></thead><tbody>{rows}</tbody></table></div>')
     else:
         table = '<p class="card muted">Nenhuma edição encontrada.</p>'
@@ -255,7 +303,7 @@ def _channel_preview(preview):
             panels.append(f'<details class="card preview"><summary>{e(title)}</summary>{"".join(blocks)}</details>')
     if not panels:
         return ""
-    return f'<section><h2>Texto por canal</h2><div class="stack">{"".join(panels)}</div></section>'
+    return f'<section id="texto-por-canal"><h2>Texto por canal</h2><div class="stack">{"".join(panels)}</div></section>'
 
 
 def detail_view(edition, token, allow_actions):
@@ -278,7 +326,7 @@ def detail_view(edition, token, allow_actions):
             note_html = f'<p class="muted">{e(note)}</p>' if note else ""
             rows.append(f"""<tr><td>{number(part.get("part"))}</td>
 <td>{badge(part.get("status"))}{note_html}</td><td>{number(part.get("attempts"))}</td></tr>""")
-        deliveries.append(f"""<article class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h3>{label}</h3><div class="table rounded-xl! border-slate-200! shadow-sm!">
+        deliveries.append(f"""<article class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h3>{label}</h3><div class="table reading-table rounded-xl! border-slate-200! shadow-sm!" tabindex="0" role="region" aria-label="Entregas no {label}">
 <table><thead><tr><th scope="col">Parte</th><th scope="col">Estado</th><th scope="col">Tentativas</th></tr></thead>
 <tbody>{"".join(rows)}</tbody></table></div></article>""")
     if not deliveries:
@@ -288,17 +336,39 @@ def detail_view(edition, token, allow_actions):
     if type(novelty.get("new")) is int and type(novelty.get("returning")) is int:
         novelty_text = f'<p>{number(novelty["new"])} novas · {number(novelty["returning"])} de edições anteriores</p>'
     stories = "".join(_article(item) for item in content.get("items") or [])
-    return f"""<div class="strip rounded-xl border! border-orange-200! bg-orange-50 px-4! py-3!"><p>{when(edition.get("created_at"))} {badge(edition.get("status"))}</p>
+    shortcuts = [("noticias", "Notícias"), ("entregas", "Entregas")]
+    preview = content.get("preview") or {}
+    if preview.get("telegram") or preview.get("whatsapp"):
+        shortcuts.insert(1, ("texto-por-canal", "Texto por canal"))
+    if run_info:
+        shortcuts.append(("execucao", "Execução"))
+    jump_links = "".join(f'<a href="#{anchor}">{title}</a>' for anchor, title in shortcuts)
+    channel_summaries = []
+    for channel, label in CHANNELS.items():
+        parts = [p for p in edition.get("deliveries") or [] if p.get("channel") == channel]
+        if parts:
+            accepted = sum(p.get("status") == "accepted" for p in parts)
+            issue = next((_delivery_note(channel, p["status"], p.get("error")) for p in parts
+                          if p.get("status") in ("failed", "sending", "uncertain")), "")
+            count = f'{label}: {accepted}/{len(parts)} partes aceitas pela API'
+            channel_summaries.append(f"{count}. {issue}" if issue else count)
+    summary = " · ".join(channel_summaries) or "Nenhuma tentativa de entrega registrada."
+    run_stats = (edition.get("run") or {}).get("stats") or {}
+    state = ("Prévia" if edition.get("status") in DRAFT_STATUSES else
+             "Resumo com dados parciais" if run_stats.get("degraded") else "Resumo disponível")
+    return f"""<div class="strip rounded-xl border! border-orange-200! bg-orange-50 px-4! py-3!"><p>{when(edition.get("created_at"))} · {state}</p>
 <div class="actions">{"".join(actions)}</div></div>
+<p class="reading-status"><strong>Entregas desta edição</strong> · {e(summary)}</p>
+<nav class="reading-jumps" aria-label="Nesta edição">{jump_links}</nav>
 <section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Resumo da edição</h2><p class="intro">{e(content.get("intro") or "Sem introdução.")}</p>{novelty_text}</section>
-<section><h2>Notícias</h2><div class="stack">{stories or '<p class="muted">Sem notícias nesta edição.</p>'}</div></section>
-{_channel_preview(content.get("preview") or {})}
-<section><h2>Entregas</h2><div class="grid grid-cols-1! gap-4! md:grid-cols-2!">{"".join(deliveries)}</div></section>
-{f'<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Execução</h2>{run_info}</section>' if run_info else ''}"""
+<section id="noticias"><h2>Notícias</h2><div class="stack">{stories or '<p class="muted">Sem notícias nesta edição.</p>'}</div></section>
+{_channel_preview(preview)}
+<section id="entregas"><h2>Entregas</h2><div class="grid grid-cols-1! gap-4! md:grid-cols-2!">{"".join(deliveries)}</div></section>
+{f'<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2 id="execucao">Execução</h2>{run_info}</section>' if run_info else ''}"""
 
 
-def weekly_view(backend, records):
-    seen, stories = set(), []
+def weekly_view(backend, records, theme=""):
+    seen, stories, topics = set(), [], {}
     for record in records:
         edition = backend.get_edition(record["id"])
         if not edition:
@@ -306,14 +376,68 @@ def weekly_view(backend, records):
         for item in (edition.get("content") or {}).get("items") or []:
             post = item.get("post") or {}
             identity = post.get("id") or post.get("url") or post.get("title")
-            if identity not in seen:
-                seen.add(identity)
-                stories.append(_article(item, source=edition))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            tags = {tag.casefold(): tag for tag in ((item.get("summary") or {}).get("tags") or ())
+                    if isinstance(tag, str) and tag}
+            for key, label in tags.items():
+                topics.setdefault(key, label)
+            stories.append((item, edition, tags))
+    options = "".join(f'<option value="{e(label)}"{" selected" if key == theme.casefold() else ""}>{e(label)}</option>'
+                      for key, label in sorted(topics.items()))
+    if theme and theme.casefold() not in topics:
+        options += f'<option value="{e(theme)}" selected>{e(theme)}</option>'
+    selected = [row for row in stories if not theme or theme.casefold() in row[2]]
+    featured = {}
+    if not theme:
+        for item, edition, tags in stories:
+            for key in tags:
+                if key not in featured:
+                    featured[key] = (item, edition, tags[key])
+                    break
+            if len(featured) == 4:
+                break
+    highlights = "".join(
+        f'<li><a href="/semanal?{urlencode({"tema": label})}">{e(label)}</a> · '
+        f'<a href="{edition_href(edition)}">{e(item["post"]["title"])}</a></li>'
+        for item, edition, label in featured.values()
+    )
+    spotlight = f'<section class="card"><h2>Destaques por tema</h2><ul>{highlights}</ul></section>' if highlights else ""
+    cards = "".join(_article(item, source=edition) for item, edition, _ in selected)
     return f"""<p class="muted">Notícias das edições dos últimos sete dias.</p>
-<section><h2>Notícias</h2><div class="stack">{"".join(stories) or '<p class="card muted">Nenhuma notícia no período.</p>'}</div></section>"""
+<form class="card reading-jumps" method="get" action="/semanal">
+<label>Tema<select name="tema"><option value="">Todos os temas</option>{options}</select></label>
+<button type="submit">Filtrar</button><a href="/semanal#lista-semanal">Ver lista completa</a></form>
+{spotlight}
+<section id="lista-semanal"><h2>Notícias ({len(selected)})</h2><div class="stack">{cards or '<p class="card muted">Nenhuma notícia no período.</p>'}</div></section>"""
 
 
-def settings_view(data, token, allow_actions):
+_SETTINGS_FAILURES = {
+    "A credencial do provedor ainda não está configurada no servidor.": "O provedor escolhido não tem credencial configurada.",
+    "Ative um canal com credenciais configuradas no servidor.": "Ative pelo menos um canal com credenciais configuradas.",
+    "Mantenha pelo menos um canal ativo.": "Mantenha pelo menos um canal ativo.",
+}
+
+
+def _settings_feedback(job):
+    if not job:
+        return ""
+    status = job.get("status")
+    if status == "completed":
+        message = "Aplicada. O formulário mostra a configuração ativa."
+        extra = ""
+    elif status in ("pending", "queued", "running"):
+        message = "Recebida. A solicitação aguarda a confirmação na fila."
+        extra = f' <a href="/configuracao?submitted={int(job["id"])}">Atualizar status</a>'
+    else:
+        reason = _SETTINGS_FAILURES.get(job.get("error"), "Verifique a configuração e tente novamente.")
+        message = f"Recusada. {reason}" if status == "failed" else "Aplicação incerta. Confira os valores ativos antes de tentar novamente."
+        extra = ""
+    return f'<p class="notice" role="status">{e(message)}{extra}</p>'
+
+
+def settings_view(data, token, allow_actions, job=None):
     config, providers = data["config"], data["providers"]
     configured = data["configured"]
     flags = {True: "Configurada", False: "Ausente", None: "Sem verificação"}
@@ -336,6 +460,7 @@ def settings_view(data, token, allow_actions):
         for key, label in CHANNELS.items()
     )
     return f"""<div class="grid grid-cols-1! gap-4! md:grid-cols-2!"><section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Geração e canais</h2>
+{_settings_feedback(job)}
 <form method="post" action="/acao/settings">
 <input type="hidden" name="csrf" value="{e(token) if allow_actions else ''}">
 <input type="hidden" name="request_id" value="{secrets.token_hex(16)}">
@@ -366,6 +491,6 @@ def jobs_view(jobs, submitted):
     rows = "".join(f"""<tr><td>{e(ACTIONS.get(job.get("action"), "Ação"))}</td>
 <td>{badge(job.get("status"))}</td><td>{when(job.get("created_at"))}</td>
 <td>{e(job.get("actor") or "—")}</td><td>{_job_edition(job)}</td></tr>""" for job in jobs)
-    return f"""{feedback}<div class="table rounded-xl! border-slate-200! shadow-sm!"><table><thead><tr><th scope="col">Ação</th>
+    return f"""{feedback}<div class="table reading-table rounded-xl! border-slate-200! shadow-sm!" tabindex="0" role="region" aria-label="Fila de solicitações"><table><thead><tr><th scope="col">Ação</th>
 <th scope="col">Estado</th><th scope="col">Solicitada em (Brasília)</th>
 <th scope="col">Autor</th><th scope="col">Edição</th></tr></thead><tbody>{rows}</tbody></table></div>"""

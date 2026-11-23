@@ -6,11 +6,14 @@ import hashlib
 import os
 import re
 import secrets
+import time
+from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from html import escape
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 from zoneinfo import ZoneInfo
 
@@ -172,7 +175,8 @@ def _mutation(backend, action, form, actor):
         job_id = backend.submit(action, actor, args)
     except (ValueError, LookupError):
         raise HttpError(409, "A ação não está disponível para o estado atual.") from None
-    return f"/jobs?submitted={quote(str(job_id), safe='')}"
+    target = "/configuracao" if action == "settings" else "/jobs"
+    return f"{target}?submitted={quote(str(job_id), safe='')}"
 
 
 def _valid_edition_id(value):
@@ -187,20 +191,54 @@ def _editorial_report(backend, query):
     return backend.editorial(windows[days])
 
 
-def _read(backend, path, query, csrf, allow_actions, allow_settings, radar_enabled=False):
+def _read(backend, path, query, csrf, allow_actions, allow_settings, radar_enabled=False, save_draft=None, radar_since=0):
     if path == "/newsletter":
-        return "Newsletter", editorial_view(_editorial_report(backend, query))
-    if path == "/radar" and radar_enabled:
-        from dashboard_assets.radar import RADAR_PERIODS, radar_view
+        report = _editorial_report(backend, query)
+        return "Newsletter", editorial_view(report, save_draft(report) if save_draft and report["posts"] else None)
+    if radar_enabled and (path == "/radar" or path == "/radar/comparar" or path.startswith("/radar/sinal/")):
+        from dashboard_assets.radar import RADAR_PERIODS, radar_view, radar_signal_view, radar_compare_view
 
-        params = _params(query, 2)
-        days = params.get("dias", "7")
+        if path == "/radar/comparar":
+            try:
+                compared = parse_qs(query, keep_blank_values=True, max_num_fields=4)
+            except ValueError:
+                raise HttpError(400, "Selecione dois sinais.") from None
+            selection = compared.pop("sinal", [])
+            if len(selection) != 2 or len(set(selection)) != 2 or any(len(i) > 120 for i in selection):
+                raise HttpError(400, "Selecione dois sinais diferentes para comparar.")
+            query = urlencode([(key, item) for key, items in compared.items() for item in items])
+        params = _params(query, 4)
+        days_value = params.get("dias", "7")
         theme = params.get("tema", "").strip()
-        if days not in {str(period) for period in RADAR_PERIODS}:
+        if days_value not in {str(period) for period in RADAR_PERIODS}:
             raise HttpError(400, "Selecione 7, 30 ou 90 dias para o Radar.")
         if len(theme) > 80:
             raise HttpError(400, "O tema excede o limite de 80 caracteres.")
-        return "Radar", radar_view(backend.radar(int(days), theme), int(days), theme)
+        days = int(days_value)
+        report = backend.radar(days, theme if path == "/radar" else "")
+        if path == "/radar":
+            from dashboard_assets.radar_changes import visit_view
+
+            return "Radar", radar_view(report, days, theme) + visit_view(report, radar_since)
+        by_id = {s["id"]: s for s in report.get("signals", [])}
+        if path == "/radar/comparar":
+            if any(key not in by_id for key in selection):
+                raise HttpError(404, "Sinal não disponível neste período.")
+            return "Comparação de sinais", radar_compare_view([by_id[key] for key in selection], days, theme)
+        signal_id = path.removeprefix("/radar/sinal/")
+        signal = by_id.get(signal_id)
+        if not signal:
+            wide = backend.radar(90, "")
+            signal = next((s for s in wide.get("signals", []) if s["id"] == signal_id), None)
+            if signal:
+                signal = {**signal, "timeline": []}
+            else:
+                raise HttpError(404, "Sinal não encontrado.")
+        page = params.get("pagina", "1")
+        source = params.get("fonte", "")
+        if not re.fullmatch(r"[1-9][0-9]{0,3}", page) or (source and not re.fullmatch(r"[0-9]{1,20}", source)):
+            raise HttpError(400, "Seleção de fontes inválida.")
+        return "Sinal · " + signal["title"], radar_signal_view(signal, report, days, theme, source, int(page))
     if path == "/":
         allowed = {str(days): days for days in REPORT_WINDOWS}
         selection = _params(query, 6).get("dias", "7")
@@ -213,12 +251,19 @@ def _read(backend, path, query, csrf, allow_actions, allow_settings, radar_enabl
         filters = _filters(query)
         return "Histórico", history_view(backend.list_editions(**filters), filters)
     if path == "/semanal":
+        theme = _params(query, 2).get("tema", "").strip()
+        if len(theme) > 80:
+            raise HttpError(400, "O tema excede o limite de 80 caracteres.")
         today = datetime.now(BRASILIA).date()
         records = backend.list_editions(date_from=(today - timedelta(days=6)).isoformat(),
                                         date_to=today.isoformat(), limit=50)
-        return "Leitura semanal", weekly_view(backend, records)
+        return "Leitura da semana", weekly_view(backend, records, theme)
     if path == "/configuracao":
-        return "Configuração", settings_view(backend.get_settings(), csrf, allow_settings)
+        submitted = _params(query, 4).get("submitted", "")
+        if submitted and not _valid_edition_id(submitted):
+            raise HttpError(400, "Solicitação inválida.")
+        job = backend.get_settings_job(int(submitted)) if submitted else None
+        return "Configuração", settings_view(backend.get_settings(), csrf, allow_settings, job)
     if path == "/jobs":
         submitted = _params(query, 4).get("submitted", "")
         return "Fila", jobs_view(backend.list_jobs(), submitted)
@@ -248,9 +293,20 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
         backend = DashboardBackend(allow_actions=allow_actions, allow_settings=allow_settings)
     expected = f"{username}:{password}".encode("utf-8")
     csrf = secrets.token_urlsafe(32)
-    style = STYLE.read_bytes()
+    style = b"\n".join([STYLE.read_bytes()] + [
+        asset.read_bytes() for asset in sorted(STYLE.parent.glob("*_ux.css"))
+    ])
     css_hash = base64.b64encode(hashlib.sha256(style).digest()).decode('ascii')
     stylesheet = b'<style>' + style + b'</style>'
+
+    drafts = OrderedDict()
+
+    def save_draft(report):
+        key = secrets.token_urlsafe(24)
+        drafts[key] = (time.monotonic(), report["end"], report["days"], markdown_draft(report).encode("utf-8"))
+        while len(drafts) > 64:
+            drafts.popitem(last=False)
+        return key
 
     def app(env, start_response):
         headers = [
@@ -283,15 +339,35 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                 code, body = 303, b""
                 headers.append(("Location", location))
             elif method in ("GET", "HEAD"):
-                if path == "/painel.css":
+                if path == "/radar/visto" and radar_enabled:
+                    at = backend.radar(7, "").get("generated_at")
+                    if method == "GET" and type(at) is int:
+                        headers.append(("Set-Cookie", f"hn_radar_seen={at}; Path=/radar; Max-Age=604800; Secure; HttpOnly; SameSite=Lax"))
+                    code, body = 303, b""
+                    headers.append(("Location", "/radar"))
+                elif path == "/painel.css":
                     content_type, body = "text/css; charset=utf-8", style
                 elif path == "/newsletter.md":
-                    report = _editorial_report(backend, env.get("QUERY_STRING", ""))
+                    query = env.get("QUERY_STRING", "")
+                    key = _params(query, 2).get("versao")
+                    if key:
+                        frozen = drafts.get(key)
+                        if frozen is None or time.monotonic() - frozen[0] > 3600:
+                            raise HttpError(410, "Esta versão expirou. Volte à Newsletter para revisar um novo rascunho.")
+                        _, end, days, body = frozen
+                    else:
+                        report = _editorial_report(backend, query)
+                        end, days = report["end"], report["days"]
+                        body = markdown_draft(report).encode("utf-8")
                     content_type = "text/markdown; charset=utf-8"
-                    headers.append(("Content-Disposition", f'attachment; filename="hn-fastdigest-{report["end"]}-{report["days"]}d.md"'))
-                    body = markdown_draft(report).encode("utf-8")
+                    headers.append(("Content-Disposition", f'attachment; filename="hn-fastdigest-{end}-{days}d.md"'))
                 else:
-                    title, content = _read(backend, path, env.get("QUERY_STRING", ""), csrf, allow_actions, allow_settings, radar_enabled)
+                    try:
+                        cookies = SimpleCookie(env.get("HTTP_COOKIE", ""))
+                        radar_since = int(cookies["hn_radar_seen"].value) if "hn_radar_seen" in cookies else 0
+                    except (ValueError, CookieError):
+                        radar_since = 0
+                    title, content = _read(backend, path, env.get("QUERY_STRING", ""), csrf, allow_actions, allow_settings, radar_enabled, save_draft, radar_since)
                     body = page(title, content, path, allow_actions, allow_settings, radar_enabled=radar_enabled).encode("utf-8")
             else:
                 headers.append(("Allow", "GET, HEAD, POST"))

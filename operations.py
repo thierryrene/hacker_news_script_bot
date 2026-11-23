@@ -1,12 +1,13 @@
 """Persistent operational history, queue, and configuration for the digest."""
 
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import fcntl
 import json
 import os
 from pathlib import Path
 import sqlite3
+from zoneinfo import ZoneInfo
 
 
 DEFAULT_PATH = Path(__file__).resolve().parent / 'data' / 'operations.db'
@@ -253,24 +254,32 @@ class Store:
             ]
             return editions, deliveries, runs
 
-    def list_editions(self, query='', tag='', date_from='', date_to='', limit=50):
+    def list_editions(self, query='', tag='', date_from='', date_to='', limit=50, *, include_model=False):
         query = query.strip().casefold()
         tag = tag.strip().casefold()
         if limit <= 0:
             return []
+        brazil = ZoneInfo('America/Sao_Paulo')
+        start = datetime.combine(date.fromisoformat(date_from), time.min, brazil).isoformat() if date_from else ''
+        # The inclusive end date also supports date.max, which has no following date.
+        end_date = date.fromisoformat(date_to) if date_to else None
+        end = (datetime.combine(end_date + timedelta(days=1), time.min, brazil).isoformat()
+               if end_date and end_date < date.max else '')
         with self._connection() as conn:
             if conn is None:
                 return []
             rows = conn.execute(
-                """SELECT * FROM editions
-                   WHERE (? = '' OR created_at >= ?)
-                     AND (? = '' OR substr(created_at, 1, 10) <= ?)
-                   ORDER BY id DESC""",
-                (date_from, date_from, date_to, date_to),
+                """SELECT e.*, r.model FROM editions e LEFT JOIN runs r ON r.id = e.run_id
+                   WHERE (? = '' OR julianday(e.created_at) >= julianday(?))
+                     AND (? = '' OR julianday(e.created_at) < julianday(?))
+                   ORDER BY e.id DESC""",
+                (start, start, end, end),
             )
             editions = []
             for row in rows:
                 edition = _row(row, 'content')
+                if not include_model:
+                    edition.pop('model', None)
                 if query and not _contains_editorial(edition['content'], query):
                     continue
                 if tag and not _has_tag(edition['content'], tag):
@@ -418,6 +427,12 @@ class Store:
             _row(row, 'args', 'result')
             for row in self._all('SELECT * FROM jobs ORDER BY id DESC LIMIT ?', (max(0, limit),))
         ]
+
+    def get_settings_job(self, id):
+        return _row(self._one(
+            "SELECT id, status, error FROM jobs WHERE id = ? AND action = 'settings'",
+            (id,),
+        ))
 
     def recover_orphans(self):
         """Recover operations left in progress. Caller must hold the lock."""

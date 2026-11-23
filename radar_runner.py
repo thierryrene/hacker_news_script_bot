@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from radar_collect import RadarBusyError, RadarStore, collect
 from radar_analysis import analyze
+from dashboard_radar_changes import append_version
 
 BRASILIA = ZoneInfo("America/Sao_Paulo")
 WINDOW_SECONDS = 90 * 86400
@@ -75,6 +76,7 @@ def publish_report(store, state, out, now):
     report["coverage"] = store.coverage(now - WINDOW_SECONDS, now)
     report["observations"] = len(history)
     report["collection_status"] = collected["status"]
+    report["versions"] = append_version(previous.get("versions", []), report)
     atomic_json(out, report)
     print(json.dumps({
         "collection": collected["status"], "observations": len(history),

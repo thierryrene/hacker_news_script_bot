@@ -1,0 +1,22 @@
+.bar nav a, .home-latest .button { min-height: 44px; align-content: center; }
+.home-latest { display: grid; gap: .8rem; padding: 1rem 1.15rem; border-left: 4px solid var(--orange); }
+.home-latest h2, .home-brief h2 { margin: 0; }
+.home-latest .button { justify-self: start; }
+.home-delivery, .home-readings { list-style: none; margin: 0; padding: 0; }
+.home-delivery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; }
+.home-delivery li { padding: .5rem .6rem; border: 1px solid var(--line); border-radius: .55rem; }
+.home-delivery strong, .home-delivery span { display: block; }
+.home-delivery span { font-size: .875rem; }
+.home-delivery .home-issue { color: #852b1a; }
+.home-latest .muted, .home-brief .muted { margin: 0; }
+.home-brief { display: grid; gap: .65rem; }
+.home-readings { display: grid; gap: .55rem; }
+.home-readings li { border-bottom: 1px solid var(--line); padding-bottom: .55rem; }
+.home-readings a { display: inline-block; font-weight: 650; }
+.home-readings p { margin: .2rem 0 0; }
+.home-signal { margin: .3rem 0 0; }
+@media (max-width: 42rem) {
+  .bar { min-height: auto; }
+  .bar nav a { padding-inline: .45rem; }
+  .home-latest { padding: .8rem; }
+}

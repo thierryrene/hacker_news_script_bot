@@ -2,10 +2,12 @@
 from html import escape
 
 from dashboard_editorial import WINDOWS, markdown_draft
+from dashboard_assets.radar import signal_href
 
 
-def editorial_view(report):
+def editorial_view(report, version=None):
     days = report['days']
+    download = f"/newsletter.md?dias={days}" + (f"&amp;versao={version}" if version else "")
     ranges = ''.join(
         f'<a href="/newsletter?dias={n}"{" aria-current=true" if n == days else ""}>{n} dias</a>'
         for n in WINDOWS
@@ -47,7 +49,7 @@ def editorial_view(report):
         f"""<section class="card report-card"><h2>Sinal em observação</h2>
 <h3>{escape(signal['title'])}</h3><p>{escape(signal.get('hypothesis') or '')}</p>
 <p class="muted">{escape(signal.get('evidence') or 'Evidência em avaliação')}</p>
-<a href="/radar">Conferir fontes no Radar</a></section>""" if signal else ''
+<a href="{signal_href(signal)}">Conferir fontes no Radar</a></section>""" if signal else ''
     )
     return f"""<div class="insights editorial">
 <div class="report-heading"><p>{start:%d/%m/%Y} a {end:%d/%m/%Y} · {report['editions']} edições · {report['posts']} notícias únicas</p>
@@ -64,7 +66,7 @@ Cada notícia conta uma vez por tema. A variação usa a participação no perí
 <ol class="editorial-readings">{readings}</ol></section>
 <section class="card report-card"><div class="report-heading"><div><h2>Rascunho da newsletter</h2>
 <p class="muted">Revise o texto, os números e as fontes antes de publicar.</p></div>
-<a class="button" href="/newsletter.md?dias={days}" download>Baixar Markdown</a></div>
+<a class="button" href="{download}" download>Baixar Markdown</a></div>
 <label for="editorial-draft">Texto do rascunho</label>
 <textarea id="editorial-draft" rows="13" readonly>{escape(markdown_draft(report))}</textarea></section>
 </div>"""

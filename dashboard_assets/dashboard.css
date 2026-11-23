@@ -230,3 +230,7 @@ tr + tr td, tbody tr:first-child td { border-top:1px solid var(--line); }
   padding: .75rem; border: 1px solid #a4b0a5; border-radius: .5rem; background: #fafbf9;
   color: var(--ink); font: .875rem/1.5 ui-monospace, monospace;
 }
+
+/* Grid columns may shrink without letting a wide table expand the document. */
+main.wrap, main .card, main .table { min-inline-size: 0; }
+main .table { max-inline-size: 100%; }

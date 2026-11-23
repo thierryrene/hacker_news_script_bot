@@ -70,6 +70,8 @@ class DashboardBackend:
         return {
             'generated_at': report.get('generated_at'),
             'observations': report.get('observations', 0),
+            'versions': report.get('versions', []),
+            'window_start': start,
             'weekly': report.get('weekly', []),
             'themes': sorted({signal['theme'] for signal in signals}),
             'signals': [
@@ -92,11 +94,15 @@ class DashboardBackend:
     def overview(self):
         store = self._read()
         run = store.latest_run()
-        editions = store.list_editions(limit=1)
+        editions = store.list_editions(limit=50)
+        edition = next((row for row in editions if row['status'] not in (
+            'draft', 'draft_degraded', 'publishing',
+        )), None)
+        edition_deliveries = store.list_deliveries(edition['id']) if edition else []
         stats = (store.latest_run_with_stats() or {}).get('stats') or {}
         cfg = configuration(store, defaults=stats.get('active_config'))
         configured = stats.get('configured', {})
-        channels = {}
+        channels, edition_channels = {}, {}
         deliveries = store.latest_deliveries()
         for channel, label in (('telegram', 'Telegram'), ('whatsapp', 'WhatsApp')):
             latest = [
@@ -125,9 +131,36 @@ class DashboardBackend:
                 'last_at': max((r.get('updated_at') or '' for r in latest), default=None),
                 'error': next((r['error'] for r in latest if r.get('error')), None),
             }
+            matching = [row for row in edition_deliveries if row['channel'] == channel]
+            part_states = [row['status'] for row in matching]
+            part_count = part_states.count('accepted')
+            if not part_states:
+                edition_status = 'not_run'
+            elif any(state in ('sending', 'uncertain') for state in part_states):
+                edition_status = 'uncertain'
+            elif part_count == len(part_states):
+                edition_status = 'accepted'
+            elif part_count:
+                edition_status = 'partial'
+            elif 'failed' in part_states:
+                edition_status = 'failed'
+            else:
+                edition_status = 'pending'
+            edition_channels[channel] = {
+                'status': edition_status, 'accepted': part_count, 'total': len(part_states),
+                'error': next((row['error'] for row in matching if row['error']), None),
+            }
+        try:
+            radar = self.radar(7, '')
+            signals = {signal['id']: signal for signal in radar['signals']}
+            brief_signal = next((signals[signal_id] for signal_id in radar['weekly'] if signal_id in signals), None)
+        except (KeyError, OSError, TypeError, ValueError):
+            brief_signal = None
         return {
             'latest_run': run,
-            'latest_edition': editions[0] if editions else None,
+            'latest_edition': edition,
+            'edition_channels': edition_channels,
+            'brief_signal': brief_signal,
             'next_run': self.timer(),
             'channels': channels,
             'jobs': store.list_jobs(limit=5),
@@ -140,7 +173,7 @@ class DashboardBackend:
         return build_report(self._read(), days)
 
     def list_editions(self, **filters):
-        return self._read().list_editions(**filters)
+        return self._read().list_editions(include_model=True, **filters)
 
     def get_edition(self, edition_id):
         store = self._read()
@@ -155,6 +188,9 @@ class DashboardBackend:
 
     def list_jobs(self, limit=20):
         return self._read().list_jobs(limit=limit)
+
+    def get_settings_job(self, job_id):
+        return self._read().get_settings_job(job_id)
 
     def _providers(self):
         providers = {

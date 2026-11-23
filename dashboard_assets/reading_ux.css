@@ -1,0 +1,9 @@
+.reading-table { width: 100%; min-width: 0; max-width: 100%; }
+.reading-table table { width: 100%; }
+.reading-jumps { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem 1rem; margin-block: .75rem 1rem; }
+.reading-jumps a { display: inline-flex; align-items: center; min-height: 44px; }
+.reading-status { font-size: .95rem; overflow-wrap: anywhere; }
+@media (max-width: 440px) {
+  .reading-table table { min-width: 0; table-layout: fixed; }
+  .reading-table :is(th, td) { padding-inline: .4rem; overflow-wrap: anywhere; }
+}
