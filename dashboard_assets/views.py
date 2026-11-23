@@ -91,7 +91,7 @@ def page(title, content, path, allow_actions, allow_settings=False, *, radar_ena
     if radar_enabled:
         links = (*links, ("/radar", "Radar"))
     links = (*links, ("/newsletter", "Newsletter"))
-    nav = "".join(f'<a href="{href}"{" aria-current=page" if href == path else ""}>{label}</a>'
+    nav = "".join(f'<a href="{href}"{" aria-current=page" if href == path or (href == "/newsletter" and path.startswith("/newsletter/")) else ""}>{label}</a>'
                   for href, label in links)
     mode = "Ações habilitadas" if allow_actions else "Configuração editável" if allow_settings else "Modo leitura"
     return f"""<!doctype html>

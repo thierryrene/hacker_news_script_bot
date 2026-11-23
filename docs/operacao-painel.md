@@ -30,3 +30,11 @@ Para voltar ao modo de leitura, desative o worker, coloque `HN_DASHBOARD_ACTIONS
 O serviço HN FastDigest usa `deploy/coolify/compose.yaml` e publica somente o painel em `hacker-news.thierryrenematos.tec.br`. A porta 8796 fica interna ao Docker. O container lê `/var/lib/hacker-news-ops` e um arquivo separado com o login do painel, A base operacional tem escrita para enfileirar alterações de configuração, e o arquivo de login é montado somente para leitura. O worker no host aplica a configuração sem liberar ações de publicação. O horário mostrado é a próxima ocorrência das 08h de Brasília, conforme o timer instalado no host.
 
 Para reconstruir a imagem, use `docker build -f deploy/coolify/Dockerfile -t hn-fastdigest-dashboard:05c6d7e .` no checkout e reinicie o serviço pelo Coolify. A composição utiliza os IDs do usuário e do grupo desse servidor. Em outro host, ajuste esses IDs e as permissões do arquivo de acesso. A rotina e as credenciais de envio ficam com o systemd no host.
+
+## Estúdio de newsletter
+
+O painel privado usa `/state/newsletter/studio.db` para séries e revisões. No host, o arquivo fica em `/var/lib/hacker-news-ops/newsletter/`, com acesso do usuário `hacker-news-web`. Preserve esse banco ao atualizar o painel. As rotas de pautas e exportação Markdown permanecem disponíveis.
+
+O timer `hacker-news-newsletter.timer` verifica as séries habilitadas a cada 15 minutos em processo separado, sem acesso de rede. Ele lê as edições e o Radar e gera um rascunho por série e horário de Brasília. A série nova começa pausada. Ligue a geração na tela da série quando estiver pronta para usar. A revisão salva é a referência para prévia e exportações HTML, texto e EML.
+
+Para suspender a geração, desative a opção na série ou pare o timer. Para reverter o painel, use a imagem anterior e mantenha o banco com as revisões.

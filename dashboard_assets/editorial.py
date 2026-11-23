@@ -51,7 +51,7 @@ def editorial_view(report, version=None):
 <p class="muted">{escape(signal.get('evidence') or 'Evidência em avaliação')}</p>
 <a href="{signal_href(signal)}">Conferir fontes no Radar</a></section>""" if signal else ''
     )
-    return f"""<div class="insights editorial">
+    return f"""<nav class="studio-nav" aria-label="Newsletter"><a href="/newsletter">Voltar ao estúdio</a></nav><div class="insights editorial">
 <div class="report-heading"><p>{start:%d/%m/%Y} a {end:%d/%m/%Y} · {report['editions']} edições · {report['posts']} notícias únicas</p>
 <nav class="report-period" aria-label="Período editorial">{ranges}</nav></div>
 <section class="card editorial-lead"><p class="editorial-label">Pauta sugerida</p>{suggestion}</section>

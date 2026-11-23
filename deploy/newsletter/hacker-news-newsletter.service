@@ -1,0 +1,19 @@
+[Unit]
+Description=Geração agendada de rascunhos da newsletter
+
+[Service]
+Type=oneshot
+User=hacker-news-web
+Group=hacker-news-ops
+WorkingDirectory=/opt/hacker-news/newsletter
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/hacker-news/.venv/bin/python -u /opt/hacker-news/newsletter/newsletter_scheduler.py --state=/var/lib/hacker-news-ops/newsletter/studio.db --operations=/var/lib/hacker-news-ops/operations.db --radar=/var/lib/hacker-news-ops/radar
+UMask=0077
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hacker-news-ops/newsletter
+InaccessiblePaths=-/etc/hacker-news -/var/lib/hacker-news
+TimeoutStartSec=60s

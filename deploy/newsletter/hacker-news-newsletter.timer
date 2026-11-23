@@ -1,0 +1,10 @@
+[Unit]
+Description=Verificação dos horários configurados para rascunhos de newsletter
+
+[Timer]
+OnCalendar=*-*-* *:00/15:00
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

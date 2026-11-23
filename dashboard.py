@@ -49,20 +49,20 @@ def _params(raw, limit):
     return {name: values[0] for name, values in params.items()}
 
 
-def _form(env):
+def _form(env, *, max_bytes=MAX_FORM_BYTES, max_fields=16):
     if env.get("CONTENT_TYPE", "").split(";", 1)[0].lower() != "application/x-www-form-urlencoded":
         raise HttpError(415, "Use o formulário do painel para enviar esta ação.")
     try:
         size = int(env.get("CONTENT_LENGTH") or "0")
     except ValueError:
         raise HttpError(400, "Formulário inválido.") from None
-    if size < 1 or size > MAX_FORM_BYTES:
+    if size < 1 or size > max_bytes:
         raise HttpError(400, "O tamanho do formulário é inválido.")
     raw = env["wsgi.input"].read(size)
     if len(raw) != size:
         raise HttpError(400, "Formulário incompleto.")
     try:
-        return _params(raw.decode("ascii"), 16)
+        return _params(raw.decode("ascii"), max_fields)
     except UnicodeError:
         raise HttpError(400, "A codificação do formulário é inválida.") from None
 
@@ -192,7 +192,7 @@ def _editorial_report(backend, query):
 
 
 def _read(backend, path, query, csrf, allow_actions, allow_settings, radar_enabled=False, save_draft=None, radar_since=0):
-    if path == "/newsletter":
+    if path in ("/newsletter", "/newsletter/pautas"):
         report = _editorial_report(backend, query)
         return "Newsletter", editorial_view(report, save_draft(report) if save_draft and report["posts"] else None)
     if radar_enabled and (path == "/radar" or path == "/radar/comparar" or path.startswith("/radar/sinal/")):
@@ -276,7 +276,7 @@ def _read(backend, path, query, csrf, allow_actions, allow_settings, radar_enabl
     raise HttpError(404, "Página não encontrada.")
 
 
-def create_app(backend=None, *, username=None, password=None, allow_actions=None, allow_settings=False):
+def create_app(backend=None, *, username=None, password=None, allow_actions=None, allow_settings=False, newsletter=None):
     """Return a WSGI app with required HTTP Basic authentication."""
     if username is None:
         username = os.environ.get("HN_DASHBOARD_USER", "admin")
@@ -291,6 +291,10 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
         from dashboard_backend import DashboardBackend
 
         backend = DashboardBackend(allow_actions=allow_actions, allow_settings=allow_settings)
+    if newsletter is not None:
+        from newsletter_studio import StaleEdit
+        import newsletter_studio_web
+        newsletter.initialize()
     expected = f"{username}:{password}".encode("utf-8")
     csrf = secrets.token_urlsafe(32)
     style = b"\n".join([STYLE.read_bytes()] + [
@@ -314,7 +318,7 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
             ("Content-Security-Policy", f"default-src 'none'; style-src 'sha256-{css_hash}'; style-src-elem 'unsafe-inline'; script-src '{TAILWIND_INTEGRITY}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
-            ("Referrer-Policy", "no-referrer"),
+            ("Referrer-Policy", "same-origin"),
         ]
         code, content_type = 200, "text/html; charset=utf-8"
         path, method = env["PATH_INFO"], env["REQUEST_METHOD"]
@@ -327,7 +331,47 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                 radar_enabled = bool(getattr(backend, "radar_enabled", False))
             except OSError:
                 pass
-            if method == "POST" and path in ("/acao/preview", "/acao/publish", "/acao/retry", "/acao/settings"):
+            query = env.get("QUERY_STRING", "")
+            studio_route = newsletter is not None and (
+                (path == "/newsletter" and "dias" not in _params(query, 5))
+                or path.startswith(("/newsletter/serie/", "/newsletter/edicao/"))
+                or path in ("/newsletter/criar", "/newsletter/duplicar")
+            )
+            if studio_route:
+                try:
+                    if method == "POST":
+                        _check_origin(env)
+                        form = _form(env, max_bytes=400000, max_fields=80)
+                        if not secrets.compare_digest(form.get("csrf", "").encode("utf-8"), csrf.encode("ascii")):
+                            raise HttpError(403, "Abra o formulário novamente para concluir a ação.")
+                        result = newsletter_studio_web.post(newsletter, backend, path, form, csrf, username)
+                    elif method in ("GET", "HEAD"):
+                        result = newsletter_studio_web.get(newsletter, path, _params(query, 5), csrf)
+                    else:
+                        raise HttpError(405, "Método indisponível.")
+                except StaleEdit as error:
+                    raise HttpError(409, str(error)) from None
+                except (ValueError, KeyError) as error:
+                    raise HttpError(400, str(error) if isinstance(error, ValueError) else "Formulário incompleto.") from None
+                code, content_type = result.status, result.content_type
+                if result.location:
+                    headers.append(("Location", result.location))
+                if result.attachment:
+                    headers.append(("Content-Disposition", f'attachment; filename="{result.attachment}"'))
+                if path.endswith("/preview"):
+                    headers = [(k, v) for k, v in headers if k not in ("Content-Security-Policy", "X-Frame-Options")]
+                    headers.extend([
+                        ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"),
+                        ("X-Frame-Options", "SAMEORIGIN"),
+                    ])
+                if result.iframe:
+                    headers = [(k, v + "; frame-src 'self'" if k == "Content-Security-Policy" else v) for k, v in headers]
+                body = result.body
+                if not result.attachment and not result.location and not path.endswith("/preview"):
+                    body = page(result.title, body, path, allow_actions, allow_settings, radar_enabled=radar_enabled)
+                if isinstance(body, str):
+                    body = body.encode("utf-8")
+            elif method == "POST" and path in ("/acao/preview", "/acao/publish", "/acao/retry", "/acao/settings"):
                 action = path.removeprefix("/acao/")
                 if not (allow_settings if action == "settings" else allow_actions):
                     raise HttpError(403, "O painel está em modo leitura.")
