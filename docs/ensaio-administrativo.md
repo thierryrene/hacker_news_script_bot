@@ -26,3 +26,7 @@ O journal do resumo registrou as edições agendadas 3–7 como parciais, com pa
 | A/C · login, sessão, permissões, caminhos | Segredo de login fornecido pelo operador, sem valor no inventário. Host monta arquivo de login e estado operacional | Ambos os painéis, validação por rota. test_dashboard |
 
 O esquema inicial é aditivo, definido em operations.SCHEMA, cache.init_db, newsletter_studio e radar_collect.SCHEMA. As bases sintéticas iniciais usam user_version 0. O número correspondente de produção não pôde ser lido.
+
+## Contrato entre frentes
+
+O host materializa o estado com runtime_config.migrate_config(store). Os clientes consultam snapshot(store) com revision e config. request_change(store, changes, actor=..., origin=..., expected_revision=..., request_id=..., restore_revision=...) retorna o id do job. A consulta get_settings_job(id) acompanha fila, execução, conclusão ou rejeição. config_revisions() traz autor, origem e diferenças. model_catalog(config, gemini_only=..., gemini_models=...) inclui o ativo. O host publica dias ISO (1–7), schedule_time HH:MM, schedule_timezone IANA e schedule_paused. Cada execução guarda config_revision.
