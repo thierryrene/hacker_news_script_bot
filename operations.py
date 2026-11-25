@@ -91,6 +91,17 @@ CREATE TABLE IF NOT EXISTS config_history (
     actor TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS config_audit (
+    revision INTEGER PRIMARY KEY REFERENCES config_history(id),
+    origin TEXT NOT NULL,
+    changes TEXT NOT NULL,
+    job_id INTEGER UNIQUE REFERENCES jobs(id)
+);
+CREATE TABLE IF NOT EXISTS worker_state (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    seen_at TEXT NOT NULL,
+    projection TEXT NOT NULL
+);
 COMMIT;
 """
 
@@ -150,6 +161,10 @@ class Store:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self._connection(write=True) as conn:
                 conn.executescript(SCHEMA)
+                conn.execute('BEGIN IMMEDIATE')
+                columns = {row['name'] for row in conn.execute('PRAGMA table_info(runs)')}
+                if 'config_revision' not in columns:
+                    conn.execute('ALTER TABLE runs ADD COLUMN config_revision INTEGER')
 
     @contextmanager
     def _connection(self, write=False):
@@ -195,12 +210,12 @@ class Store:
         with self._connection() as conn:
             return conn.execute(sql, parameters).fetchall() if conn else []
 
-    def begin_run(self, origin, actor, provider, model):
+    def begin_run(self, origin, actor, provider, model, *, config_revision=None):
         with self._connection(write=True) as conn:
             return conn.execute(
-                """INSERT INTO runs(origin, actor, provider, model, status, started_at)
-                   VALUES (?, ?, ?, ?, 'running', ?)""",
-                (origin, actor, provider, model, _now()),
+                """INSERT INTO runs(origin, actor, provider, model, status, started_at, config_revision)
+                   VALUES (?, ?, ?, ?, 'running', ?, ?)""",
+                (origin, actor, provider, model, _now(), config_revision),
             ).lastrowid
 
     def finish_run(self, run_id, status, stats=None, error=None):
@@ -487,11 +502,11 @@ class Store:
 
     def get_settings_job(self, id):
         job = _row(self._one(
-            "SELECT id, status, error, args FROM jobs WHERE id = ? AND action = 'settings'",
+            "SELECT id, status, error, args, result, actor FROM jobs WHERE id = ? AND action = 'settings'",
             (id,),
-        ), 'args')
+        ), 'args', 'result')
         if job is not None:
-            job['config'] = (job.pop('args') or {}).get('config')
+            job['config'] = job['args'].get('config', job['args'].get('changes'))
         return job
 
     def recover_orphans(self):
@@ -514,6 +529,12 @@ class Store:
                        THEN 'partial'
                    ELSE 'interrupted' END WHERE status = 'publishing'""",
             )
+            # A configuration update and the completed job commit together.
+            # Replaying a claimed settings request is safe after a crash.
+            retried = conn.execute(
+                "UPDATE jobs SET status = 'queued', started_at = NULL "
+                "WHERE action = 'settings' AND status = 'running'"
+            ).rowcount
             jobs = conn.execute(
                 """UPDATE jobs SET status = 'uncertain', finished_at = ?, error = 'interrupted'
                    WHERE status = 'running'""",
@@ -525,7 +546,7 @@ class Store:
                    WHERE status = 'running'""",
                 (now, now),
             ).rowcount
-            return {'deliveries': len(deliveries), 'jobs': jobs, 'runs': runs}
+            return {'deliveries': len(deliveries), 'jobs': jobs + retried, 'runs': runs}
 
     def get_config(self):
         row = self._one('SELECT config FROM config_history ORDER BY id DESC LIMIT 1')
@@ -540,3 +561,103 @@ class Store:
                 (_encode(config), actor, _now()),
             )
         return config
+
+
+    def latest_config_record(self):
+        if not self._one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='config_audit'"):
+            return _row(self._one(
+                'SELECT h.*, 0 AS initialized FROM config_history h ORDER BY id DESC LIMIT 1'
+            ), 'config')
+        return _row(self._one(
+            """SELECT h.*, a.revision IS NOT NULL AS initialized FROM config_history h
+               LEFT JOIN config_audit a ON a.revision=h.id ORDER BY h.id DESC LIMIT 1"""
+        ), 'config')
+
+    def config_revisions(self, limit=20):
+        if not self._one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='config_audit'"):
+            rows = self._all(
+                "SELECT id AS revision, actor, created_at, config, 'legacy' AS origin, "
+                "NULL AS job_id, '{}' AS changes FROM config_history ORDER BY id DESC LIMIT ?", (limit,),
+            )
+        else:
+            rows = self._all(
+                """SELECT h.id AS revision, h.actor, h.created_at, h.config, COALESCE(a.origin,'legacy') AS origin,
+                          a.job_id, COALESCE(a.changes,'{}') AS changes FROM config_history h
+                   LEFT JOIN config_audit a ON a.revision=h.id ORDER BY h.id DESC LIMIT ?""", (limit,),
+            )
+        return [_row(row, 'config', 'changes') for row in rows]
+
+    def worker_state(self):
+        if not self._one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_state'"):
+            return None
+        row = _row(self._one('SELECT seen_at, projection FROM worker_state WHERE id=1'), 'projection')
+        return {'seen_at': row['seen_at'], **row['projection']} if row else None
+
+    def observe_worker(self, projection):
+        with self._connection(write=True) as conn:
+            conn.execute(
+                """INSERT INTO worker_state(id, seen_at, projection) VALUES(1, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET seen_at=excluded.seen_at, projection=excluded.projection""",
+                (_now(), _encode(projection)),
+            )
+
+    def initialize_config(self, defaults):
+        """Only the host knows the legacy JSON and process defaults."""
+        with self._connection(write=True) as conn:
+            latest = _row(conn.execute('SELECT id, config FROM config_history ORDER BY id DESC LIMIT 1').fetchone(), 'config')
+            values = {**defaults, **(latest['config'] if latest else {})}
+            if (latest and set(defaults).issubset(latest['config']) and conn.execute(
+                    'SELECT 1 FROM config_audit WHERE revision=?', (latest['id'],)).fetchone()):
+                return {'revision': latest['id'], 'config': values, 'initialized': True}
+            revision = latest['id'] + 1 if latest else 0
+            conn.execute(
+                'INSERT INTO config_history(id, actor, created_at, config) VALUES(?, ?, ?, ?)',
+                (revision, 'worker', _now(), _encode(values)),
+            )
+            conn.execute(
+                "INSERT INTO config_audit(revision, origin, changes) VALUES(?, 'migration', '{}')", (revision,),
+            )
+            return {'revision': revision, 'config': values, 'initialized': True}
+
+    def apply_config_job(self, job, defaults, validate):
+        """Validate against the current revision, audit and finish the job in a single transaction."""
+        args = job['args']
+        with self._connection(write=True) as conn:
+            state = conn.execute('SELECT status, result FROM jobs WHERE id=?', (job['id'],)).fetchone()
+            if state['status'] == 'completed':
+                return json.loads(state['result'])
+            if state['status'] != 'running':
+                raise ValueError('Solicitação fora de execução.')
+            row = conn.execute('SELECT id, config FROM config_history ORDER BY id DESC LIMIT 1').fetchone()
+            current = {**defaults, **json.loads(row['config'])}
+            if 'config' in args:  # A producer from before the migration.
+                changes = args['config']
+                origin = 'legacy'
+            else:
+                if args['expected_revision'] != row['id']:
+                    raise ValueError(f"Conflito de revisão. Revisão aplicada {row['id']}. Recarregue os valores.")
+                changes = args['changes']
+                origin = args['origin']
+                if args.get('restore_revision') is not None:
+                    previous = conn.execute(
+                        'SELECT config FROM config_history WHERE id=?', (args['restore_revision'],),
+                    ).fetchone()
+                    if not previous:
+                        raise ValueError('Revisão de restauração desconhecida.')
+                    changes = {**defaults, **json.loads(previous['config'])}
+            if not isinstance(changes, dict) or set(changes) - set(defaults):
+                raise ValueError('Campos de configuração inválidos.')
+            values = validate({**current, **changes}, changes)
+            changes = {key: {'before': current.get(key), 'after': value}
+                       for key, value in values.items() if current.get(key) != value}
+            now = _now()
+            revision = conn.execute(
+                'INSERT INTO config_history(config, actor, created_at) VALUES(?, ?, ?)',
+                (_encode(values), job['actor'], now),
+            ).lastrowid
+            conn.execute('INSERT INTO config_audit VALUES(?, ?, ?, ?)',
+                         (revision, origin, _encode(changes), job['id']))
+            result = {'status': 'completed', 'revision': revision}
+            conn.execute("UPDATE jobs SET status='completed', finished_at=?, result=? WHERE id=?",
+                         (now, _encode(result), job['id']))
+            return result

@@ -5,7 +5,7 @@ import time
 import cache
 from delivery import render_edition, send_edition
 from operations import BusyError, Store
-from runtime_config import CHANNELS, configuration, connection_flags, validated_config
+from runtime_config import CHANNELS, DEFAULTS, configuration, connection_flags, migrate_config, validated_config
 
 
 def _finish_delivery(store, edition, config, *, channel=None):
@@ -25,9 +25,11 @@ def _run(store, origin, actor, preview, *, use_cache=True):
     import generation
     import llm
 
-    config = configuration(store)
+    active = migrate_config(store)
+    config = active['config']
     flags = connection_flags()
-    run_id = store.begin_run(origin, actor or origin, config['llm_provider'], config['llm_model'])
+    run_id = store.begin_run(origin, actor or origin, config['llm_provider'], config['llm_model'],
+                             config_revision=active['revision'])
     print(f'Digest #{run_id}: {origin}, {config["llm_provider"]}/{config["llm_model"]}', flush=True)
     stats = {'configured': flags, 'active_config': config}
     started = time.monotonic()
@@ -43,6 +45,7 @@ def _run(store, origin, actor, preview, *, use_cache=True):
         else:
             degraded = bool(stats.get('degraded'))
             content['degraded'] = degraded
+            content['config_revision'] = active['revision']
             content['preview'] = render_edition(
                 content, shorten=not preview and config['whatsapp_enabled'] and flags['whatsapp'],
             )
@@ -89,14 +92,22 @@ def _job_action(store, job):
     if action == 'telegram_digest':
         return _run(store, 'telegram', job['actor'], False)
     if action == 'settings':
-        config = validated_config(args['config'])
+        migrate_config(store)
         flags = connection_flags()
-        if not flags.get(config['llm_provider']):
-            raise ValueError('A credencial do provedor ainda não está configurada no servidor.')
-        if not any(config[name + '_enabled'] and flags[name] for name in CHANNELS):
-            raise ValueError('Ative um canal com credenciais configuradas no servidor.')
-        store.save_config(config, job['actor'])
-        return {'status': 'completed'}
+
+        def validate(values, changes):
+            config = validated_config(values)
+            if ('llm_provider' in changes or 'llm_model' in changes) and not flags[config['llm_provider']]:
+                raise ValueError('A credencial do provedor ainda não está configurada no servidor.')
+            if (any(name + '_enabled' in changes for name in CHANNELS) and
+                    not any(config[name + '_enabled'] and flags[name] for name in CHANNELS)):
+                raise ValueError('Ative um canal com credenciais configuradas no servidor.')
+            return config
+
+        return store.apply_config_job(job, DEFAULTS, validate)
+    if action == 'scheduled_digest':
+        from digest_schedule import execute_reserved
+        return execute_reserved(store, job, _run)
     if action not in ('publish', 'retry'):
         raise ValueError('Ação desconhecida.')
     edition = store.get_edition(args['edition_id'])
@@ -147,6 +158,12 @@ def process_next(path=None, *, store=None):
 
 def work_forever():
     store = Store()
+    migrate_config(store)
+    last_observation = None
     while True:
+        now = time.monotonic()
+        if last_observation is None or now - last_observation >= 15:
+            store.observe_worker({'configured': connection_flags()})
+            last_observation = now
         if not process_next(store=store):
             time.sleep(2)
