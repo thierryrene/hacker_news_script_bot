@@ -1,8 +1,6 @@
-"""Read-only dashboard behind the local Coolify proxy."""
-from datetime import datetime, time, timedelta
-import os
+"""Painel atrás do proxy HTTPS. A fila e as projeções são compartilhadas com o host."""
+
 from wsgiref.simple_server import make_server
-from zoneinfo import ZoneInfo
 
 from dotenv import dotenv_values
 from dashboard import QuietRequestHandler, create_app
@@ -10,22 +8,18 @@ from dashboard_backend import DashboardBackend
 from newsletter_studio import Studio
 
 
-def scheduled_time():
-    zone = ZoneInfo('America/Sao_Paulo')
-    now = datetime.now(zone)
-    candidate = datetime.combine(now.date(), time(8), zone)
-    if candidate <= now:
-        candidate += timedelta(days=1)
-    return candidate.isoformat()
+def application(credentials, state='/state'):
+    actions = credentials.get('HN_DASHBOARD_ACTIONS') == '1'
+    backend = DashboardBackend(path=f'{state}/operations.db', allow_settings=True,
+                               allow_preview=True, allow_actions=actions,
+                               radar_directory=f'{state}/radar')
+    return create_app(backend, username=credentials['HN_DASHBOARD_USER'],
+                      password=credentials['HN_DASHBOARD_PASSWORD'], secure_cookie=True,
+                      allow_actions=actions, allow_settings=True, allow_preview=True,
+                      newsletter=Studio(f'{state}/newsletter/studio.db'))
 
 
-credentials = dotenv_values('/run/hn-dashboard.env')
-app = create_app(DashboardBackend(path='/state/operations.db', timer=scheduled_time, allow_settings=True, gemini_only=True,
-                                  gemini_models=('gemini-3.5-flash-lite', 'gemini-2.5-flash'),
-                                  radar_directory='/state/radar'),
-                 username=credentials['HN_DASHBOARD_USER'],
-                 password=credentials['HN_DASHBOARD_PASSWORD'], allow_actions=False, allow_settings=True,
-                 newsletter=Studio('/state/newsletter/studio.db'))
-
-with make_server('0.0.0.0', 8796, app, handler_class=QuietRequestHandler) as server:
-    server.serve_forever()
+if __name__ == '__main__':
+    app = application(dotenv_values('/run/hn-dashboard.env'))
+    with make_server('0.0.0.0', 8796, app, handler_class=QuietRequestHandler) as server:
+        server.serve_forever()
