@@ -111,6 +111,23 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.store.list_jobs()[0]['status'], 'failed')
         self.assertEqual(send.call_count, 1)
 
+    @patch('delivery.telegram.send_message')
+    @patch('generation.generate')
+    def test_telegram_job_delivers_to_the_configured_destination(self, generate, send):
+        generate.return_value = (self.fixture(), {})
+        send.return_value = {'result': {'message_id': 42}}
+        job_id, created = self.store.enqueue_telegram_digest(999, 200, 'callback-id')
+        self.assertTrue(created)
+        with patch.dict('os.environ', {'WHATSAPP_NUMBER': ''}):
+            self.assertTrue(process_next(self.path))
+
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[1], CREDENTIALS['TELEGRAM_CHAT_ID'])
+        run = self.store.latest_run()
+        self.assertEqual((run['origin'], run['actor']), ('telegram', 'telegram:200'))
+        notice = self.store.next_telegram_notification()
+        self.assertEqual((notice['id'], notice['chat_id'], notice['result']['status']), (job_id, 999, 'completed'))
+
     def test_oversized_telegram_html_is_split_and_escaped(self):
         chunks = render_telegram('<b>' + '&amp;' * 5000 + '</b>')
         self.assertGreater(len(chunks), 1)

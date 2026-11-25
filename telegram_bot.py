@@ -4,34 +4,47 @@ import os
 import time
 
 from dotenv import load_dotenv
+from requests.exceptions import HTTPError
 
 import telegram
-import telegram_menu
-
-load_dotenv(override=True)
-
-TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '')
 
 
 def run_polling():
-    if not TOKEN:
-        raise SystemExit('❌ TELEGRAM_BOT_TOKEN não configurado no .env')
+    load_dotenv(override=False)
+    token = os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
+    if not token:
+        raise SystemExit('❌ TELEGRAM_BOT_TOKEN não configurado no ambiente ou no .env')
+
+    # O menu importa módulos que leem os caminhos de dados na inicialização.
+    import telegram_menu
 
     print('🤖 Bot Telegram iniciado. Aguardando /menu …')
     offset = None
 
     while True:
         try:
-            resp = telegram.get_updates(TOKEN, offset=offset, timeout=30)
+            try:
+                telegram_menu.notify_finished_jobs(token)
+            except Exception as err:
+                print(f'⚠️ Erro ao consultar resultados ({type(err).__name__}).')
+
+            resp = telegram.get_updates(token, offset=offset, timeout=10)
             for update in resp.get('result', []):
                 offset = update['update_id'] + 1
                 if 'callback_query' in update:
-                    telegram_menu.handle_callback(TOKEN, update['callback_query'])
+                    telegram_menu.handle_callback(token, update['callback_query'])
                 elif 'message' in update:
-                    telegram_menu.handle_message(TOKEN, update['message'])
+                    telegram_menu.handle_message(token, update['message'])
         except KeyboardInterrupt:
             print('\n👋 Bot encerrado.')
             break
+        except HTTPError as err:
+            status = err.response.status_code if err.response is not None else None
+            if status == 409:
+                print('⚠️ Conflito HTTP 409 do Telegram. Verifique se há outro receptor ou webhook.')
+            else:
+                print(f'⚠️ Erro HTTP do Telegram ({status or "sem código"}).')
+            time.sleep(3)
         except Exception as err:
             print(f'⚠️ Erro no polling ({type(err).__name__}).')
             time.sleep(3)

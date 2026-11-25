@@ -1,12 +1,17 @@
 """Testes do menu Telegram (autorização e callbacks)."""
 
 import os
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from requests import Timeout
+
 import settings
+from dashboard_backend import DashboardBackend
 from operations import Store
+from runner import process_next
 import telegram_menu
 
 
@@ -50,6 +55,76 @@ class TelegramMenuTests(unittest.TestCase):
         cfg = Store(readonly=True).get_config()
         self.assertEqual(cfg['llm_provider'], 'anthropic')
         self.assertEqual(cfg['llm_model'], 'claude-3-5-haiku-20241022')
+        panel = DashboardBackend(path=os.environ['HN_OPERATIONS_DB'])
+        self.assertEqual(panel.get_settings()['config']['llm_model'], cfg['llm_model'])
+
+    @staticmethod
+    def digest_callback(callback_id, chat_id=999, user_id=200):
+        return {
+            'id': callback_id, 'data': 'a:run', 'from': {'id': user_id},
+            'message': {'chat': {'id': chat_id}, 'message_id': 1},
+        }
+
+    @patch('telegram_menu.telegram.send_message')
+    @patch('telegram_menu.telegram.answer_callback')
+    def test_requests_go_to_worker_and_only_origin_receives_result(self, answer, send):
+        first = self.digest_callback('first-click')
+        second = self.digest_callback('second-click', chat_id=200, user_id=300)
+        telegram_menu.handle_callback('token', first)
+        telegram_menu.handle_callback('token', second)
+        job, = Store().list_jobs()
+        self.assertEqual(job['status'], 'queued')
+        self.assertEqual(job['actor'], 'telegram:200')
+        self.assertIn(f'#{job["id"]} registrado', answer.call_args_list[0].args[2])
+        self.assertIn('já foi solicitado', answer.call_args.args[2])
+        telegram_menu.notify_finished_jobs('token')
+        send.assert_not_called()
+
+        with patch('runner._run', return_value={'status': 'partial'}) as run:
+            self.assertTrue(process_next())
+        _, origin, actor, preview = run.call_args.args
+        self.assertEqual((origin, actor, preview), ('telegram', 'telegram:200', False))
+
+        # Both callbacks can be replayed after a restart and after the job finishes.
+        telegram_menu.handle_callback('token', first)
+        telegram_menu.handle_callback('token', second)
+        self.assertEqual(len(Store().list_jobs()), 1)
+        telegram_menu.notify_finished_jobs('token')
+        telegram_menu.notify_finished_jobs('token')
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[1], 999)
+        self.assertIn('Envio parcial', send.call_args.args[2])
+
+    @patch('telegram_menu.telegram.answer_callback')
+    def test_unauthorized_digest_does_not_enqueue(self, answer):
+        telegram_menu.handle_callback('token', self.digest_callback('unauthorized', user_id=400))
+        answer.assert_called_once_with('token', 'unauthorized', 'Sem permissão.', show_alert=True)
+        self.assertEqual(Store().list_jobs(), [])
+
+    @patch('telegram_menu.telegram.answer_callback')
+    def test_queue_failure_does_not_confirm_registration(self, answer):
+        with patch.object(Store, 'enqueue_telegram_digest', side_effect=sqlite3.OperationalError):
+            telegram_menu.handle_callback('token', self.digest_callback('failed'))
+        answer.assert_called_once_with(
+            'token', 'failed', 'Não foi possível registrar a solicitação.', show_alert=True,
+        )
+        self.assertEqual(Store().list_jobs(), [])
+
+    @patch('telegram_menu.telegram.send_message')
+    def test_temporary_notification_failure_is_retried_from_the_store(self, send):
+        store = Store()
+        job_id, _ = store.enqueue_telegram_digest(999, 200, 'transient')
+        store.claim_job()
+        store.finish_job(job_id, 'failed')
+        send.side_effect = [Timeout, None]
+        telegram_menu.notify_finished_jobs('token')
+        self.assertIsNone(Store().next_telegram_notification())
+
+        with patch('operations._now', return_value='9999-01-01'):
+            telegram_menu.notify_finished_jobs('token')
+        self.assertEqual(send.call_count, 2)
+        self.assertIn('Falha ao executar o resumo', send.call_args.args[2])
+        self.assertIsNone(Store().next_telegram_notification())
 
 
 if __name__ == '__main__':

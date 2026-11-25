@@ -29,11 +29,12 @@ STATUS_TONES = {
 }
 STATUS_EMOJIS = {"good": SUCCESS, "warn": WARNING, "bad": ERROR, "pending": WAITING, "draft": DRAFT}
 ACTIONS = {"preview": "Gerar prévia", "publish": "Publicar edição",
-           "retry": "Repetir entrega", "settings": "Salvar configuração"}
+           "retry": "Repetir entrega", "settings": "Salvar configuração",
+           "telegram_digest": "Enviar resumo pelo Telegram"}
 DRAFT_STATUSES = ("draft", "draft_degraded")
 ORIGINS = {"cli": "Linha de comando", "timer": "Agendamento", "dashboard": "Painel",
            "worker": "Fila do painel", "bot": "Bot", "scheduled": "Agendamento",
-           "preview": "Prévia", "manual": "Execução manual"}
+           "preview": "Prévia", "manual": "Execução manual", "telegram": "Telegram"}
 BRASILIA = ZoneInfo("America/Sao_Paulo")
 
 
@@ -514,9 +515,9 @@ def jobs_view(jobs, submitted):
         feedback = f'<p class="notice" role="status">{emoji(SUCCESS)}Solicitação registrada na fila.</p>'
     if not jobs:
         return feedback + '<p class="card muted">Nenhuma ação registrada.</p>'
-    rows = "".join(f"""<tr><td>{e(ACTIONS.get(job.get("action"), "Ação"))}</td>
+    rows = "".join(f"""<tr><td>{e(ACTIONS.get(job.get("action"), "Ação"))}</td><td>{e(job.get("id"))}</td>
 <td>{badge(job.get("status"))}</td><td>{when(job.get("created_at"))}</td>
 <td>{e(job.get("actor") or "—")}</td><td>{_job_edition(job)}</td></tr>""" for job in jobs)
-    return f"""{feedback}<div class="table reading-table rounded-xl! border-slate-200! shadow-sm!" tabindex="0" role="region" aria-label="Fila de solicitações"><table><thead><tr><th scope="col">Ação</th>
+    return f"""{feedback}<div class="table reading-table rounded-xl! border-slate-200! shadow-sm!" tabindex="0" role="region" aria-label="Fila de solicitações"><table><thead><tr><th scope="col">Ação</th><th scope="col">ID</th>
 <th scope="col">Estado</th><th scope="col">Solicitada em (Brasília)</th>
 <th scope="col">Autor</th><th scope="col">Edição</th></tr></thead><tbody>{rows}</tbody></table></div>"""

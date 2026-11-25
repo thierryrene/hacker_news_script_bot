@@ -1,7 +1,9 @@
 """Construção e handlers do menu /menu do bot Telegram."""
 
 import os
-import threading
+import sqlite3
+
+from requests import RequestException
 
 import settings as app_settings
 import telegram
@@ -209,8 +211,16 @@ def handle_callback(token, callback_query):
         return
 
     if data == 'a:run':
-        telegram.answer_callback(token, callback_id, 'Gerando digest…')
-        threading.Thread(target=_run_digest_async, args=(token, chat_id, user_id), daemon=True).start()
+        try:
+            job_id, created = Store().enqueue_telegram_digest(chat_id, user_id, callback_id)
+        except (OSError, sqlite3.Error) as error:
+            print(f'Não foi possível registrar o digest solicitado pelo Telegram ({type(error).__name__}).')
+            telegram.answer_callback(token, callback_id, 'Não foi possível registrar a solicitação.', show_alert=True)
+            return
+        if created:
+            telegram.answer_callback(token, callback_id, f'Digest #{job_id} registrado na fila.')
+        else:
+            telegram.answer_callback(token, callback_id, f'O digest #{job_id} já foi solicitado.', show_alert=True)
         return
 
     telegram.answer_callback(token, callback_id)
@@ -239,17 +249,33 @@ def handle_message(token, message):
     send_menu(token, chat_id)
 
 
-def _run_digest_async(token, chat_id, user_id):
+_DIGEST_RESULTS = {
+    'completed': '✅ Resumo enviado.',
+    'degraded': '⚠️ Resumo enviado com conteúdo incompleto.',
+    'empty': 'Nenhum post atingiu a nota mínima.',
+    'partial': '⚠️ Envio parcial. Consulte o painel para ver os canais confirmados.',
+    'unavailable': '❌ Não foi possível consultar o Hacker News.',
+    'uncertain': '⚠️ Resultado do envio não confirmado. Consulte o painel antes de reenviar.',
+}
+
+
+def notify_finished_jobs(token):
+    store = Store()
+    job = store.next_telegram_notification()
+    if not job:
+        return
+
+    status = (job['result'] or {}).get('status', job['status'])
+    text = _DIGEST_RESULTS.get(status, '❌ Falha ao executar o resumo. Consulte o painel para ver os detalhes.')
+    retry_after = None
     try:
-        import hn_summary
-        result = hn_summary.main(origin='telegram', actor=f'telegram:{user_id}')
-        status = result['status']
-        if status in ('completed', 'degraded'):
-            text = '✅ Digest enviado.' if status == 'completed' else '✅ Digest enviado com conteúdo incompleto.'
-        elif status == 'empty':
-            text = 'Nenhum post atingiu a nota mínima.'
-        else:
-            text = f'Resultado: {status}. {result.get("error") or ""}'
-        telegram.send_message(token, chat_id, text, parse_mode=None)
-    except Exception as err:
-        print(f'Erro ao executar pelo Telegram ({type(err).__name__}).')
+        telegram.send_message(token, job['chat_id'], f'Solicitação #{job["id"]}\n{text}',
+                              parse_mode=None, safe_send=True)
+    except (RequestException, RuntimeError) as error:
+        response = getattr(error, 'response', None)
+        status_code = response.status_code if response is not None else None
+        permanent = status_code is not None and 400 <= status_code < 500 and status_code != 429
+        if not permanent and job['attempts'] < 4:
+            retry_after = 30 * 2 ** job['attempts']
+        print(f'Falha ao notificar solicitação #{job["id"]} pelo Telegram ({type(error).__name__}).')
+    store.finish_telegram_notification(job['id'], retry_after=retry_after)

@@ -86,6 +86,8 @@ def _job_action(store, job):
     args = job.get('args') or {}
     if action == 'preview':
         return _run(store, 'preview', job['actor'], True)
+    if action == 'telegram_digest':
+        return _run(store, 'telegram', job['actor'], False)
     if action == 'settings':
         config = validated_config(args['config'])
         flags = connection_flags()

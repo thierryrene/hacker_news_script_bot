@@ -1,0 +1,25 @@
+[Unit]
+Description=Bot de controle do resumo Hacker News no Telegram
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=hacker-news
+Group=hacker-news-ops
+WorkingDirectory=/opt/hacker-news
+EnvironmentFile=/etc/hacker-news/digest.env
+Environment=HN_DATA_DIR=/var/lib/hacker-news
+Environment=HN_OPERATIONS_DB=/var/lib/hacker-news-ops/operations.db
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/hacker-news/.venv/bin/python -u /opt/hacker-news/telegram_bot.py
+Restart=on-failure
+RestartSec=5s
+UMask=0007
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hacker-news /var/lib/hacker-news-ops
+
+[Install]
+WantedBy=multi-user.target

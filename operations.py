@@ -75,6 +75,16 @@ CREATE TABLE IF NOT EXISTS jobs (
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_queue ON jobs(status, id);
+CREATE TABLE IF NOT EXISTS telegram_digest_requests (
+    callback_id TEXT PRIMARY KEY,
+    job_id INTEGER NOT NULL REFERENCES jobs(id),
+    chat_id INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at TEXT,
+    finished_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS telegram_digest_notifications_pending
+    ON telegram_digest_requests(job_id) WHERE chat_id IS NOT NULL AND finished_at IS NULL;
 CREATE TABLE IF NOT EXISTS config_history (
     id INTEGER PRIMARY KEY,
     config TEXT NOT NULL,
@@ -396,14 +406,61 @@ class Store:
 
     def enqueue(self, action, actor, args, dedupe_key=None):
         with self._connection(write=True) as conn:
-            cursor = conn.execute(
-                """INSERT INTO jobs(action, actor, args, dedupe_key, created_at)
-                   VALUES (?, ?, ?, ?, ?) ON CONFLICT(dedupe_key) DO NOTHING""",
-                (action, actor, _encode(args), dedupe_key, _now()),
+            return self._enqueue(conn, action, actor, args, dedupe_key)
+
+    def _enqueue(self, conn, action, actor, args, dedupe_key):
+        cursor = conn.execute(
+            """INSERT INTO jobs(action, actor, args, dedupe_key, created_at)
+               VALUES (?, ?, ?, ?, ?) ON CONFLICT(dedupe_key) DO NOTHING""",
+            (action, actor, _encode(args), dedupe_key, _now()),
+        )
+        if cursor.rowcount:
+            return cursor.lastrowid
+        return conn.execute('SELECT id FROM jobs WHERE dedupe_key = ?', (dedupe_key,)).fetchone()[0]
+
+    def enqueue_telegram_digest(self, chat_id, user_id, callback_id):
+        dedupe_key = f'telegram_digest:{callback_id}'
+        with self._connection(write=True) as conn:
+            duplicate = conn.execute(
+                'SELECT job_id FROM telegram_digest_requests WHERE callback_id = ?', (callback_id,),
+            ).fetchone()
+            if duplicate:
+                return duplicate['job_id'], False
+
+            active = conn.execute(
+                """SELECT id FROM jobs WHERE action = 'telegram_digest'
+                   AND status IN ('queued', 'running') ORDER BY id LIMIT 1""",
+            ).fetchone()
+            job_id = active['id'] if active else self._enqueue(
+                conn, 'telegram_digest', f'telegram:{user_id}', {}, dedupe_key,
             )
-            if cursor.rowcount:
-                return cursor.lastrowid
-            return conn.execute('SELECT id FROM jobs WHERE dedupe_key = ?', (dedupe_key,)).fetchone()[0]
+            conn.execute(
+                'INSERT INTO telegram_digest_requests(callback_id, job_id, chat_id) VALUES (?, ?, ?)',
+                (callback_id, job_id, None if active else chat_id),
+            )
+            return job_id, active is None
+
+    def next_telegram_notification(self):
+        return _row(self._one(
+            """SELECT j.id, j.status, j.result, n.chat_id, n.attempts
+               FROM telegram_digest_requests n JOIN jobs j ON j.id = n.job_id
+               WHERE n.chat_id IS NOT NULL AND n.finished_at IS NULL
+                 AND (n.retry_at IS NULL OR n.retry_at <= ?)
+                 AND j.finished_at IS NOT NULL
+               ORDER BY n.job_id LIMIT 1""",
+            (_now(),),
+        ), 'result')
+
+    def finish_telegram_notification(self, job_id, *, retry_after=None):
+        now = datetime.now(timezone.utc)
+        retry_at = (now + timedelta(seconds=retry_after)).isoformat() if retry_after else None
+        with self._connection(write=True) as conn:
+            conn.execute(
+                """UPDATE telegram_digest_requests
+                   SET attempts = attempts + 1, retry_at = ?, finished_at = ?
+                   WHERE job_id = ? AND chat_id IS NOT NULL AND finished_at IS NULL""",
+                (retry_at, None if retry_at else now.isoformat(), job_id),
+            )
 
     def claim_job(self):
         with self._connection(write=True) as conn:

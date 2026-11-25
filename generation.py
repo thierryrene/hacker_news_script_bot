@@ -220,8 +220,16 @@ def generate(config, previous_ids, use_cache=True):
 
     if missing_posts:
         warning = 'post_summaries_incomplete'
-        response = _predict(lambda: hn.summarize_posts(missing_posts, **provider), warnings, warning)
-        summaries.update(_validated_rows(response, missing_posts, _post_summary, warnings, warning))
+        attempt_warnings = []
+        response = _predict(lambda: hn.summarize_posts(missing_posts, **provider), attempt_warnings, warning)
+        summaries.update(_validated_rows(response, missing_posts, _post_summary, attempt_warnings, warning))
+        retry_posts = [post for post in missing_posts if post['id'] not in summaries]
+        if retry_posts:
+            attempt_warnings.clear()
+            response = _predict(lambda: hn.summarize_posts(retry_posts, **provider), attempt_warnings, warning)
+            summaries.update(_validated_rows(response, retry_posts, _post_summary, attempt_warnings, warning))
+        if attempt_warnings:
+            warnings.append(warning)
     if comment_batch:
         warning = 'comment_summaries_incomplete'
         response = _predict(lambda: hn.summarize_comments(comment_batch, **provider), warnings, warning)

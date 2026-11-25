@@ -64,7 +64,7 @@ class GenerationTests(unittest.TestCase):
         response = {'items': [summary(1), summary(2), summary(2), summary(3, tags='Ciência')]}
         with (
             patch.object(hn, 'get_hacker_news_top', return_value=posts),
-            patch.object(hn, 'summarize_posts', return_value=response),
+            patch.object(hn, 'summarize_posts', side_effect=[response, {'items': [summary(3)]}]) as summarize,
             patch.object(hn, 'summarize_daily_intro', return_value={'headline': True}),
             patch.object(generation.cache, 'init_db'),
             patch.object(generation.cache, 'get_post_summary', return_value=None),
@@ -74,10 +74,24 @@ class GenerationTests(unittest.TestCase):
             content, stats = generation.generate(CONFIG, [])
         self.assertEqual(stats['warnings'], ['post_summaries_incomplete', 'intro_unavailable'])
         self.assertTrue(stats['degraded'])
-        self.assertEqual(save_post.call_count, 1)
-        self.assertEqual(save_post.call_args.args[0], 1)
+        self.assertEqual([[p['id'] for p in call.args[0]] for call in summarize.call_args_list],
+                         [[1, 2, 3, 4], [2, 3, 4]])
+        self.assertEqual([call.args[0] for call in save_post.call_args_list], [1, 3])
         self.assertEqual(content['intro'], '')
-        self.assertEqual([item['summary'] for item in content['items'][1:]], [generation.POST_FALLBACK] * 3)
+        self.assertEqual([item['post']['id'] for item in content['items']], [1, 2, 3, 4])
+        self.assertEqual([item['summary']['tldr'] for item in content['items']],
+                         ['Resumo 1', generation.POST_FALLBACK['tldr'], 'Resumo 3', generation.POST_FALLBACK['tldr']])
+
+    def test_recovered_summaries_leave_no_incomplete_warning(self):
+        with (
+            patch.object(hn, 'get_hacker_news_top', return_value=[post(1)]),
+            patch.object(hn, 'summarize_posts', side_effect=[requests.Timeout, {'items': [summary(1)]}]),
+            patch.object(hn, 'summarize_daily_intro', return_value={'headline': 'Introdução'}),
+        ):
+            content, stats = generation.generate(CONFIG, [], use_cache=False)
+        self.assertEqual(content['items'][0]['summary']['tldr'], 'Resumo 1')
+        self.assertEqual(stats['warnings'], [])
+        self.assertFalse(stats['degraded'])
 
     def test_empty_and_unavailable_sources_are_distinct(self):
         with patch.object(hn, '_hn_json', return_value=[]):
