@@ -1,7 +1,10 @@
 """Renderização por canal e registro de cada parte antes do envio."""
 
+import hashlib
+import hmac
 from html import escape
 from html.parser import HTMLParser
+import json
 import os
 
 import requests
@@ -12,6 +15,31 @@ from runtime_config import CHANNELS, connection_flags, delivery_enabled
 
 CHANNEL_LABEL = {'telegram': 'Telegram', 'whatsapp': 'WhatsApp'}
 TELEGRAM_LIMIT = 3900
+
+
+def destinations(config, environ=None):
+    """Public host projection. Tokens key the recipient hashes and stay on the host."""
+    env = os.environ if environ is None else environ
+    flags = connection_flags(env)
+    channels = {}
+    digests = {}
+    for channel, variables in CHANNELS.items():
+        if not delivery_enabled(channel, config) or not flags[channel]:
+            continue
+        recipient = env[variables[-1]].strip()
+        # For a group JID, the suffix after @ describes the domain instead of the recipient.
+        account = recipient.split('@', 1)[0] or recipient.lstrip('@')
+        visible = account[-4:] if len(account) > 4 else ''
+        channels[channel] = '••••' + visible
+        if channel == 'telegram':
+            secret = env['TELEGRAM_BOT_TOKEN']
+            route = [channel, recipient]
+        else:
+            secret = env['EVOLUTION_API_KEY']
+            route = [channel, env['EVOLUTION_API_URL'].rstrip('/'), env['EVOLUTION_API_INSTANCE'], recipient]
+        digests[channel] = hmac.new(secret.encode(), json.dumps(route).encode(), 'sha256').hexdigest()
+    fingerprint = hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()[:24]
+    return {'channels': channels, 'fingerprint': fingerprint}
 
 
 class TelegramText(HTMLParser):

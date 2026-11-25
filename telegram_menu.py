@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import hmac
 from html import escape
 import os
 import sqlite3
@@ -9,6 +10,7 @@ import sqlite3
 from requests import RequestException
 
 import telegram
+from delivery import CHANNEL_LABEL, destinations
 from operations import Store
 from runtime_config import connection_flags, model_catalog, request_change, snapshot
 
@@ -172,6 +174,26 @@ def is_authorized(chat_id, user_id):
     return False
 
 
+def _confirmation(token, chat_id, message_id, user_id, nonce, fingerprint):
+    scope = f'{chat_id}/{message_id}/{user_id}/{nonce}/{fingerprint}'
+    signature = hmac.new(token.encode(), scope.encode(), 'sha256').hexdigest()[:18]
+    return f'a:c:{nonce}:{fingerprint}:{signature}'
+
+
+def _show_destinations(token, chat_id, message_id, user_id, callback_id, plan):
+    channels = plan['channels']
+    if not channels:
+        telegram.answer_callback(token, callback_id, 'Nenhum canal ativo com destino e credencial.', show_alert=True)
+        return
+    lines = ['<b>Confirmar envio imediato</b>', 'O digest será gerado e enviado para:']
+    lines.extend(f'{CHANNEL_LABEL[channel]} · {escape(mask)}' for channel, mask in channels.items())
+    nonce = hashlib.sha256(callback_id.encode()).hexdigest()[:14]
+    confirm = _confirmation(token, chat_id, message_id, user_id, nonce, plan['fingerprint'])
+    telegram.edit_message(token, chat_id, message_id, '\n'.join(lines),
+                          reply_markup=_keyboard([[_btn('Confirmar envio', confirm)], [_btn('Voltar', 'n:main')]]))
+    telegram.answer_callback(token, callback_id)
+
+
 def send_menu(token, chat_id):
     return telegram.send_message(
         token,
@@ -252,8 +274,27 @@ def handle_callback(token, callback_query):
         return
 
     if data == 'a:run':
+        _show_destinations(token, chat_id, message_id, user_id, callback_id, destinations(_state()['config']))
+        return
+
+    if data.startswith('a:c:'):
+        parts = data.split(':')
+        if len(parts) != 5 or not data.isascii():
+            telegram.answer_callback(token, callback_id, 'Confirmação inválida.', show_alert=True)
+            return
+        _, _, nonce, fingerprint, _ = parts
+        expected = _confirmation(token, chat_id, message_id, user_id, nonce, fingerprint)
+        if not hmac.compare_digest(expected, data):
+            telegram.answer_callback(token, callback_id, 'Abra o envio pelo seu menu para confirmar.', show_alert=True)
+            return
+        if fingerprint != destinations(_state()['config'])['fingerprint']:
+            telegram.answer_callback(token, callback_id, 'Destinos alterados. Reabra /menu e confirme.', show_alert=True)
+            return
         try:
-            job_id, created = Store().enqueue_telegram_digest(chat_id, user_id, callback_id)
+            # Repeated clicks on the same confirmation keep one durable request id.
+            job_id, created = Store().enqueue_telegram_digest(
+                chat_id, user_id, f'confirm:{chat_id}:{user_id}:{nonce}', fingerprint=fingerprint,
+            )
         except (OSError, sqlite3.Error) as error:
             print(f'Não foi possível registrar o digest solicitado pelo Telegram ({type(error).__name__}).')
             telegram.answer_callback(token, callback_id, 'Não foi possível registrar a solicitação.', show_alert=True)

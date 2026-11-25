@@ -81,17 +81,26 @@ class TelegramMenuTests(unittest.TestCase):
             'message': {'chat': {'id': chat_id}, 'message_id': 1},
         }
 
+    def open_confirmation(self, callback):
+        with patch('telegram_menu.telegram.edit_message') as edit:
+            telegram_menu.handle_callback('token', callback)
+        self.assertIn('Telegram · ••••', edit.call_args.args[3])
+        data = edit.call_args.kwargs['reply_markup']['inline_keyboard'][0][0]['callback_data']
+        self.assertLessEqual(len(data.encode()), 64)
+        return {**callback, 'id': callback['id'] + '-confirm', 'data': data}
+
     @patch('telegram_menu.telegram.send_message')
     @patch('telegram_menu.telegram.answer_callback')
     def test_requests_go_to_worker_and_only_origin_receives_result(self, answer, send):
-        first = self.digest_callback('first-click')
-        second = self.digest_callback('second-click', chat_id=200, user_id=300)
+        first = self.open_confirmation(self.digest_callback('first-click'))
+        second = self.open_confirmation(self.digest_callback('second-click', chat_id=200, user_id=300))
+        self.assertEqual(Store().list_jobs(), [])
         telegram_menu.handle_callback('token', first)
-        telegram_menu.handle_callback('token', second)
         job, = Store().list_jobs()
         self.assertEqual(job['status'], 'queued')
         self.assertEqual(job['actor'], 'telegram:200')
-        self.assertIn(f'#{job["id"]} registrado', answer.call_args_list[0].args[2])
+        self.assertIn(f'#{job["id"]} registrado', answer.call_args.args[2])
+        telegram_menu.handle_callback('token', second)
         self.assertIn('já foi solicitado', answer.call_args.args[2])
         telegram_menu.notify_finished_jobs('token')
         send.assert_not_called()
@@ -119,11 +128,29 @@ class TelegramMenuTests(unittest.TestCase):
 
     @patch('telegram_menu.telegram.answer_callback')
     def test_queue_failure_does_not_confirm_registration(self, answer):
+        confirmation = self.open_confirmation(self.digest_callback('failed'))
+        answer.reset_mock()
         with patch.object(Store, 'enqueue_telegram_digest', side_effect=sqlite3.OperationalError):
-            telegram_menu.handle_callback('token', self.digest_callback('failed'))
+            telegram_menu.handle_callback('token', confirmation)
         answer.assert_called_once_with(
-            'token', 'failed', 'Não foi possível registrar a solicitação.', show_alert=True,
+            'token', 'failed-confirm', 'Não foi possível registrar a solicitação.', show_alert=True,
         )
+        self.assertEqual(Store().list_jobs(), [])
+
+    @patch('telegram_menu.telegram.answer_callback')
+    def test_new_recipient_even_with_same_suffix_needs_new_confirmation(self, answer):
+        with patch.dict('os.environ', {'TELEGRAM_CHAT_ID': '11100001234'}):
+            confirmed = self.open_confirmation(self.digest_callback('confirm-route'))
+        with patch.dict('os.environ', {'TELEGRAM_CHAT_ID': '22200001234'}):
+            telegram_menu.handle_callback('token', confirmed)
+        self.assertIn('Destinos alterados', answer.call_args.args[2])
+        self.assertEqual(Store().list_jobs(), [])
+
+    @patch('telegram_menu.telegram.answer_callback')
+    def test_confirmation_is_bound_to_administrator(self, answer):
+        confirmed = self.open_confirmation(self.digest_callback('confirm-actor'))
+        telegram_menu.handle_callback('token', {**confirmed, 'from': {'id': 300}})
+        self.assertIn('seu menu', answer.call_args.args[2])
         self.assertEqual(Store().list_jobs(), [])
 
     @patch('telegram_menu.telegram.send_message')
