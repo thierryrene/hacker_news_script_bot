@@ -6,7 +6,6 @@ from pathlib import Path
 import time
 import os
 import re
-import subprocess
 
 from dashboard_analytics import build_report
 from dashboard_editorial import build_editorial
@@ -14,36 +13,17 @@ from operations import Store
 from runtime_config import CHANNELS, model_catalog, request_change, snapshot
 
 
-def _next_run():
-    try:
-        result = subprocess.run(
-            ['systemctl', 'show', 'hacker-news-summary.timer', '-p', 'NextElapseUSecRealtime', '--value'],
-            capture_output=True, text=True, timeout=2, check=False,
-            env={**os.environ, 'LC_ALL': 'C', 'TZ': 'UTC'},
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    value = result.stdout.strip()
-    if result.returncode != 0:
-        return None
-    try:
-        return datetime.strptime(value, '%a %Y-%m-%d %H:%M:%S %Z').replace(
-            tzinfo=timezone.utc
-        ).isoformat()
-    except ValueError:
-        return None
-
-
 class DashboardBackend:
     def __init__(self, allow_actions=False, path=None, timer=None, *, allow_settings=False,
-                 gemini_only=False, gemini_models=None, radar_directory=None):
+                 allow_preview=False, gemini_only=False, gemini_models=None, radar_directory=None):
         self.allow_actions = allow_actions
+        self.allow_preview = allow_preview or allow_actions
         self.allow_settings = allow_settings or allow_actions
         self.gemini_only = gemini_only
         self.gemini_models = gemini_models
         self.radar_directory = Path(radar_directory) if radar_directory else None
         self.path = path
-        self.timer = timer or _next_run
+        self.timer = timer
 
     @property
     def radar_enabled(self):
@@ -162,7 +142,8 @@ class DashboardBackend:
             'latest_edition': edition,
             'edition_channels': edition_channels,
             'brief_signal': brief_signal,
-            'next_run': self.timer(),
+            'next_run': self.timer() if self.timer else self._schedule(store).get('next_run'),
+            'timezone': cfg.get('schedule_timezone'),
             'channels': channels,
             'jobs': store.list_jobs(limit=5),
         }
@@ -193,21 +174,30 @@ class DashboardBackend:
     def get_settings_job(self, job_id):
         return self._read().get_settings_job(job_id)
 
+    @staticmethod
+    def _schedule(store):
+        from digest_schedule import read_status
+        return read_status(store) or {}
+
     def get_settings(self):
         store = self._read()
         stats = (store.latest_run_with_stats() or {}).get('stats') or {}
         active = snapshot(store)
+        worker = store.worker_state() or {}
         return {
             **active,
             'providers': model_catalog(active['config'], gemini_only=self.gemini_only,
                                        gemini_models=self.gemini_models),
-            'configured': stats.get('configured', {}),
+            'configured': worker.get('configured', stats.get('configured', {})),
+            'worker_seen': worker.get('seen_at'),
+            'schedule': self._schedule(store),
+            'destinations': worker.get('destinations', {}),
             'history': store.config_revisions(),
             'settings_jobs': [job for job in store.list_jobs() if job['action'] == 'settings'],
         }
 
     def submit(self, action, actor, args):
-        if not (self.allow_settings if action == "settings" else self.allow_actions):
+        if not (self.allow_settings if action in ("settings", "restore") else self.allow_preview if action == "preview" else self.allow_actions):
             raise PermissionError('O painel está em modo de leitura.')
         request_id = str(args.get('request_id', ''))
         if request_id and not re.fullmatch(r'[A-Za-z0-9_-]{8,80}', request_id):
@@ -229,6 +219,10 @@ class DashboardBackend:
                 if channel not in CHANNELS:
                     raise ValueError('Canal inválido.')
                 sanitized['channel'] = channel
+        elif action == 'restore':
+            return request_change(Store(self.path), {}, actor=actor, origin='dashboard',
+                                  expected_revision=args['expected_revision'], request_id=request_id,
+                                  restore_revision=args['restore_revision'])
         elif action == 'settings':
             if not isinstance(args.get('config'), dict):
                 raise ValueError('Configuração inválida.')

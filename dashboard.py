@@ -1,7 +1,6 @@
 """Painel privado do HN FastDigest. Execute com python3 dashboard.py."""
 
 import base64
-import binascii
 import hashlib
 import os
 import re
@@ -16,7 +15,9 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from wsgiref.simple_server import WSGIRequestHandler, make_server
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from dashboard_auth import protect
 
 from dashboard_analytics import REPORT_WINDOWS
 from dashboard_editorial import WINDOWS as EDITORIAL_WINDOWS, markdown_draft
@@ -120,18 +121,20 @@ def _config(form, providers):
         config[key] = form.get(key) == "on"
     if not any(config[f"{channel}_enabled"] for channel in CHANNELS):
         raise HttpError(400, "Mantenha pelo menos um canal ativo.")
+    if "schedule_time" in form:
+        days = [value.strip() for value in form.get("schedule_days", "").split(",")]
+        if not all(re.fullmatch(r"[1-7]", day) for day in days) or len(set(days)) != len(days):
+            raise HttpError(400, "Use os dias de 1 a 7, separados por vírgula.")
+        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", form["schedule_time"]):
+            raise HttpError(400, "Escolha um horário válido para a agenda.")
+        zone = form.get("schedule_timezone", "")
+        try:
+            ZoneInfo(zone)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise HttpError(400, "Informe um fuso horário IANA válido.") from None
+        config.update(schedule_days=sorted(map(int, days)), schedule_time=form["schedule_time"],
+                      schedule_timezone=zone, schedule_paused=form.get("schedule_paused") == "on")
     return config
-
-
-def _authorized(header, expected):
-    scheme, _, value = header.partition(" ")
-    if scheme.lower() != "basic" or len(value) > 8192:
-        return False
-    try:
-        decoded = base64.b64decode(value, validate=True)
-    except (ValueError, binascii.Error):
-        return False
-    return secrets.compare_digest(decoded, expected)
 
 
 def _check_origin(env):
@@ -178,17 +181,22 @@ def _mutation(backend, action, form, actor):
             if not can_retry(part for part in edition.get("deliveries", []) if part.get("channel") == channel):
                 raise HttpError(409, "Este canal não tem uma entrega disponível para repetição.")
             args["channel"] = channel
-    if action == "settings":
+    if action in ("restore", "settings"):
         revision = form.get("expected_revision", "")
         if not re.fullmatch(r"[0-9]{1,18}", revision):
             raise HttpError(400, "Recarregue a revisão da configuração.")
         args["expected_revision"] = int(revision)
-        args["config"] = _config(form, backend.get_settings()["providers"])
+        if action == "restore":
+            if not re.fullmatch(r"[0-9]{1,18}", form.get("restore_revision", "")):
+                raise HttpError(400, "Selecione uma revisão válida.")
+            args["restore_revision"] = int(form["restore_revision"])
+        else:
+            args["config"] = _config(form, backend.get_settings()["providers"])
     try:
         job_id = backend.submit(action, actor, args)
     except (ValueError, LookupError):
         raise HttpError(409, "A ação não está disponível para o estado atual.") from None
-    target = "/configuracao" if action == "settings" else "/jobs"
+    target = "/configuracao" if action in ("settings", "restore") else "/jobs"
     return f"{target}?submitted={quote(str(job_id), safe='')}"
 
 
@@ -204,7 +212,7 @@ def _editorial_report(backend, query):
     return backend.editorial(windows[days])
 
 
-def _read(backend, path, query, csrf, allow_actions, radar_enabled=False, save_draft=None, radar_since=0):
+def _read(backend, path, query, csrf, allow_actions, radar_enabled=False, save_draft=None, radar_since=0, allow_preview=False):
     if path in ("/newsletter", "/newsletter/pautas"):
         report = _editorial_report(backend, query)
         return "Newsletter", editorial_view(report, save_draft(report) if save_draft and report["posts"] else None)
@@ -258,7 +266,7 @@ def _read(backend, path, query, csrf, allow_actions, radar_enabled=False, save_d
         if selection not in allowed:
             raise HttpError(400, "Selecione 7, 30 ou 90 dias.")
         return "Visão geral", home_view(
-            backend.overview(), csrf, allow_actions, backend.analytics(allowed[selection]),
+            backend.overview(), csrf, allow_preview or allow_actions, backend.analytics(allowed[selection]),
         )
     if path == "/historico":
         filters = _filters(query)
@@ -283,8 +291,9 @@ def _read(backend, path, query, csrf, allow_actions, radar_enabled=False, save_d
     raise HttpError(404, "Página não encontrada.")
 
 
-def create_app(backend=None, *, username=None, password=None, allow_actions=None, allow_settings=False, newsletter=None):
-    """Return a WSGI app with required HTTP Basic authentication."""
+def create_app(backend=None, *, username=None, password=None, allow_actions=None, allow_settings=None, newsletter=None,
+               allow_preview=None, secure_cookie=None, session_clock=time.monotonic, session_ttl=8 * 3600):
+    """Painel WSGI com login e sessão revogável, inclusive nos links legados."""
     if username is None:
         username = os.environ.get("HN_DASHBOARD_USER", "admin")
     if password is None:
@@ -293,17 +302,20 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
         raise ValueError("Configure HN_DASHBOARD_USER e HN_DASHBOARD_PASSWORD.")
     if allow_actions is None:
         allow_actions = os.environ.get("HN_DASHBOARD_ACTIONS") == "1"
+    if allow_settings is None:
+        allow_settings = os.environ.get("HN_DASHBOARD_SETTINGS") == "1"
+    if allow_preview is None:
+        allow_preview = os.environ.get("HN_DASHBOARD_PREVIEW") == "1"
     allow_settings = allow_settings or allow_actions
+    allow_preview = allow_preview or allow_actions
     if backend is None:
         from dashboard_backend import DashboardBackend
 
-        backend = DashboardBackend(allow_actions=allow_actions, allow_settings=allow_settings)
+        backend = DashboardBackend(allow_actions=allow_actions, allow_settings=allow_settings, allow_preview=allow_preview)
     if newsletter is not None:
         from newsletter_studio import StaleEdit
         import newsletter_studio_web
         newsletter.initialize()
-    expected = f"{username}:{password}".encode("utf-8")
-    csrf = secrets.token_urlsafe(32)
     style = b"\n".join([STYLE.read_bytes()] + [
         asset.read_bytes() for asset in sorted(STYLE.parent.glob("*_ux.css"))
     ])
@@ -324,7 +336,7 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
             drafts.popitem(last=False)
         return key
 
-    def app(env, start_response):
+    def app(env, start_response, csrf):
         headers = [
             ("Cache-Control", "no-store"),
             ("Content-Security-Policy", f"default-src 'none'; style-src 'sha256-{css_hash}'; style-src-elem 'unsafe-inline'; script-src '{TAILWIND_INTEGRITY}' '{CHART_INTEGRITY}' 'sha256-{chart_hash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
@@ -336,9 +348,6 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
         path, method = env["PATH_INFO"], env["REQUEST_METHOD"]
         radar_enabled = False
         try:
-            if not _authorized(env.get("HTTP_AUTHORIZATION", ""), expected):
-                headers.append(("WWW-Authenticate", 'Basic realm="HN FastDigest", charset="UTF-8"'))
-                raise HttpError(401, "Entre com as credenciais do painel.")
             try:
                 radar_enabled = bool(getattr(backend, "radar_enabled", False))
             except OSError:
@@ -380,12 +389,12 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                     headers = [(k, v + "; frame-src 'self'" if k == "Content-Security-Policy" else v) for k, v in headers]
                 body = result.body
                 if not result.attachment and not result.location and not path.endswith("/preview"):
-                    body = page(result.title, body, path, allow_actions, allow_settings, radar_enabled=radar_enabled)
+                    body = page(result.title, body, path, allow_actions, allow_settings, radar_enabled=radar_enabled, logout_csrf=csrf)
                 if isinstance(body, str):
                     body = body.encode("utf-8")
-            elif method == "POST" and path in ("/acao/preview", "/acao/publish", "/acao/retry", "/acao/settings"):
+            elif method == "POST" and path in ("/acao/preview", "/acao/publish", "/acao/retry", "/acao/settings", "/acao/restore"):
                 action = path.removeprefix("/acao/")
-                if not (allow_settings if action == "settings" else allow_actions):
+                if not (allow_settings if action in ("settings", "restore") else allow_preview if action == "preview" else allow_actions):
                     raise HttpError(403, "O painel está em modo leitura.")
                 form = None
                 try:
@@ -407,12 +416,12 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                         code, message = 503, "A fila está indisponível. Tente salvar novamente em instantes."
                     content = settings_view(backend.get_settings(), csrf, allow_settings, form=form, error=message)
                     body = page("Configuração", content, "/configuracao", allow_actions, allow_settings,
-                                radar_enabled=radar_enabled).encode("utf-8")
+                                radar_enabled=radar_enabled, logout_csrf=csrf).encode("utf-8")
                 else:
                     code, body = 303, b""
                     headers.append(("Location", location))
             elif method in ("GET", "HEAD"):
-                if path == "/configuracao":
+                if path in ("/admin", "/configuracao"):
                     params = _params(query, 4)
                     submitted = params.get("submitted", "")
                     if submitted and not _valid_edition_id(submitted):
@@ -424,8 +433,11 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                         headers.append(("Refresh", f"2; url=/configuracao?submitted={submitted}&check={int(check) + 1}"))
                     error = "Solicitação de configuração não encontrada." if submitted and job is None else None
                     content = settings_view(backend.get_settings(), csrf, allow_settings, job, error=error)
-                    body = page("Configuração", content, path, allow_actions, allow_settings,
-                                radar_enabled=radar_enabled).encode("utf-8")
+                    if allow_preview:
+                        from dashboard_assets.views import action_form
+                        content += '<section class="card"><h2>Prévia do digest</h2><p>Gera uma edição para leitura sem enviar mensagens.</p>' + action_form("preview", csrf, "Gerar prévia") + '</section>'
+                    body = page("Administração" if path == "/admin" else "Configuração", content, path, allow_actions, allow_settings,
+                                radar_enabled=radar_enabled, logout_csrf=csrf).encode("utf-8")
                 elif path == "/radar/visto" and radar_enabled:
                     at = backend.radar(7, "").get("generated_at")
                     if method == "GET" and type(at) is int:
@@ -454,18 +466,18 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                         radar_since = int(cookies["hn_radar_seen"].value) if "hn_radar_seen" in cookies else 0
                     except (ValueError, CookieError):
                         radar_since = 0
-                    title, content = _read(backend, path, query, csrf, allow_actions, radar_enabled, save_draft, radar_since)
-                    body = page(title, content, path, allow_actions, allow_settings, radar_enabled=radar_enabled).encode("utf-8")
+                    title, content = _read(backend, path, query, csrf, allow_actions, radar_enabled, save_draft, radar_since, allow_preview)
+                    body = page(title, content, path, allow_actions, allow_settings, radar_enabled=radar_enabled, logout_csrf=csrf).encode("utf-8")
             else:
                 headers.append(("Allow", "GET, HEAD, POST"))
                 raise HttpError(405, "Método indisponível nesta página.")
         except HttpError as error:
             code = error.status
-            body = page(f"Erro {code}", f"<p>{escape(str(error))}</p>", path, allow_actions, allow_settings, radar_enabled=radar_enabled).encode("utf-8")
+            body = page(f"Erro {code}", f"<p>{escape(str(error))}</p>", path, allow_actions, allow_settings, radar_enabled=radar_enabled, logout_csrf=csrf).encode("utf-8")
         except Exception:
             code = 500
             body = page("Painel indisponível", "<p>Não foi possível carregar os dados ou concluir a ação.</p>",
-                        path, allow_actions, allow_settings, radar_enabled=radar_enabled).encode("utf-8")
+                        path, allow_actions, allow_settings, radar_enabled=radar_enabled, logout_csrf=csrf).encode("utf-8")
 
         if content_type.startswith('text/html') and body:
             body = body.replace(b'<link rel="stylesheet" href="/painel.css">', stylesheet + TAILWIND_SCRIPT + (chart_scripts if path == "/" and code == 200 else b""), 1)
@@ -473,7 +485,8 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
         start_response(f"{code} {HTTPStatus(code).phrase}", headers)
         return [] if method == "HEAD" else [body]
 
-    return app
+    return protect(app, username, password, parse_form=_form, check_origin=_check_origin,
+                   secure_cookie=secure_cookie, clock=session_clock, ttl=session_ttl)
 
 
 class QuietRequestHandler(WSGIRequestHandler):

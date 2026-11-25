@@ -89,7 +89,16 @@ class DashboardTest(unittest.TestCase):
             **(headers or {}),
         })
         if auth:
-            environ['HTTP_AUTHORIZATION'] = 'Basic ' + base64.b64encode(b'alice:local-pass').decode('ascii')
+            if getattr(self, '_session_app', None) is not self.app:
+                login = self.request('/admin/login', auth=False)
+                csrf = re.search(r'name="csrf" value="([^"]+)"', login['body']).group(1)
+                reply = self.request('/admin/login', auth=False, method='POST',
+                                     fields={'username': 'alice', 'password': 'local-pass', 'csrf': csrf},
+                                     headers={'HTTP_COOKIE': login['headers']['Set-Cookie'].split(';')[0]})
+                self.assertEqual(reply['status'], 303)
+                self._session_app = self.app
+                self._session_cookie = reply['headers']['Set-Cookie'].split(';')[0]
+            environ['HTTP_COOKIE'] = '; '.join(filter(None, [self._session_cookie, environ.get('HTTP_COOKIE')]))
         response = {}
 
         def start(status, pairs):
@@ -121,7 +130,7 @@ class DashboardTest(unittest.TestCase):
     def test_authentication_and_read_only(self):
         response = self.request('/', auth=False)
         self.assertEqual(response['status'], 401)
-        self.assertIn('Basic', response['headers']['WWW-Authenticate'])
+        self.assertIn('/admin/login', response['body'])
         self.assertEqual(self.request('/painel.css', auth=False)['status'], 401)
         self.assertIn('Modo leitura', self.request('/')['body'])
         self.assertEqual(self.request('/acao/preview', method='POST')['status'], 403)

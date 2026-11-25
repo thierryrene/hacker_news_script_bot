@@ -91,14 +91,16 @@ def action_form(action, token, label, **fields):
     return f'<form method="post" action="/acao/{action}">{hidden}<button>{e(label)}</button></form>'
 
 
-def page(title, content, path, allow_actions, allow_settings=False, *, radar_enabled=False):
+def page(title, content, path, allow_actions, allow_settings=False, *, radar_enabled=False, logout_csrf=None):
     links = (("/", "Visão geral"), ("/historico", "Histórico"), ("/semanal", "Semanal"),
-             ("/configuracao", "Configuração"), ("/jobs", "Fila"))
+             ("/admin", "Administração"), ("/jobs", "Fila"))
     if radar_enabled:
         links = (*links, ("/radar", "Radar"))
     links = (*links, ("/newsletter", "Newsletter"))
     nav = "".join(f'<a href="{href}"{" aria-current=page" if href == path or (href == "/newsletter" and path.startswith("/newsletter/")) else ""}>{label}</a>'
                   for href, label in links)
+    logout = (f'<form method="post" action="/admin/logout"><input type="hidden" name="csrf" '
+              f'value="{e(logout_csrf)}"><button>Sair</button></form>') if logout_csrf else ""
     mode = "Ações habilitadas" if allow_actions else "Configuração editável" if allow_settings else "Modo leitura"
     return f"""<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -106,7 +108,7 @@ def page(title, content, path, allow_actions, allow_settings=False, *, radar_ena
 <body><a class="skip" href="#main">Ir para o conteúdo</a>
 <header class="masthead border-b-orange-200! shadow-sm!"><div class="wrap bar max-w-6xl! gap-y-3!">
 <a href="/" class="brand text-lg! tracking-tight!"><span aria-hidden="true">HN</span> FastDigest</a>
-<nav aria-label="Navegação principal">{nav}</nav><small class="mode rounded-full bg-slate-100 px-3 py-1 font-medium text-slate-700!">{mode}</small>
+<nav aria-label="Navegação principal">{nav}</nav><small class="mode rounded-full bg-slate-100 px-3 py-1 font-medium text-slate-700!">{mode}</small>{logout}
 </div></header>
 <main class="wrap max-w-6xl!" id="main"><h1 class="text-slate-950 tracking-tight! font-bold!">{e(title)}</h1>{content}</main>
 </body></html>"""
@@ -187,8 +189,11 @@ def home_view(overview, token, allow_actions, report):
             f'<ul class="home-delivery" aria-label="Entregas desta edição">{"".join(results)}</ul>'
         )
     preview = action_form("preview", token, ACTIONS["preview"]) if allow_actions else ""
+    from dashboard_assets.admin import local_time
+    zone = overview.get("timezone") or "America/Sao_Paulo"
+    next_run = local_time(overview.get("next_run"), zone)
     latest = f"""<details class="card home-fold"><summary>{emoji("📰")}Última edição</summary><div class="home-latest">{edition_body}
-<p class="muted">{emoji("📅")}Próximo envio previsto: <strong>{when(overview.get("next_run"))}</strong></p>{preview}</div></details>"""
+<p class="muted">{emoji("📅")}Próximo envio previsto: <strong>{e(next_run)} {e(zone)}</strong></p>{preview}</div></details>"""
 
     items = []
     for item in readings[:3]:
@@ -316,6 +321,11 @@ def _channel_preview(preview):
 def detail_view(edition, token, allow_actions):
     content = edition.get("content") or {}
     run_info = _run_summary(edition["run"]) if edition.get("run") else ""
+    revision = (edition.get("run") or {}).get("config_revision")
+    active = ((edition.get("run") or {}).get("stats") or {}).get("active_config") or {}
+    planned = ", ".join(label for key, label in CHANNELS.items() if active.get(key + "_enabled"))
+    preview_info = (f'<p>Revisão da edição · {number(revision)} · Canais previstos · '
+                    f'{e(planned or "Sem registro")}</p>')
     actions = []
     if allow_actions and edition.get("status") in DRAFT_STATUSES:
         actions.append(action_form("publish", token, ACTIONS["publish"], edition_id=edition["id"]))
@@ -364,7 +374,7 @@ def detail_view(edition, token, allow_actions):
     state = ("Prévia" if edition.get("status") in DRAFT_STATUSES else
              "Resumo com dados parciais" if run_stats.get("degraded") else "Resumo disponível")
     return f"""<div class="strip rounded-xl border! border-orange-200! bg-orange-50 px-4! py-3!"><p>{when(edition.get("created_at"))} · {state}</p>
-<div class="actions">{"".join(actions)}</div></div>
+{preview_info}<div class="actions">{"".join(actions)}</div></div>
 <p class="reading-status"><strong>Entregas desta edição</strong> · {e(summary)}</p>
 <nav class="reading-jumps" aria-label="Nesta edição">{jump_links}</nav>
 <section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>Resumo da edição</h2><p class="intro">{e(content.get("intro") or "Sem introdução.")}</p>{novelty_text}</section>
@@ -441,12 +451,15 @@ def _settings_feedback(job):
                 '<a href="/configuracao">Ver configuração ativa</a></p>')
     if status == "failed":
         reason = _SETTINGS_FAILURES.get(job.get("error"), "Verifique a configuração e tente novamente.")
+        if re.fullmatch(r"Conflito de revisão\. Revisão aplicada [0-9]+\. Recarregue os valores\.", job.get("error") or ""):
+            reason = job["error"]
         return f'<p class="notice settings-error" role="alert">{emoji(ERROR)}Configuração não aplicada. {e(reason)}</p>'
     return (f'<p class="notice settings-error" role="alert">{emoji(WARNING)}Aplicação incerta. '
             'Confira os valores ativos antes de salvar novamente.</p>')
 
 
 def settings_view(data, token, allow_actions, job=None, *, form=None, error=None):
+    from dashboard_assets.admin import admin_status, schedule_controls
     active, providers = data["config"], data["providers"]
     pending = bool(job and job.get("status") in SETTINGS_PENDING)
     config = active
@@ -455,7 +468,9 @@ def settings_view(data, token, allow_actions, job=None, *, form=None, error=None
     selected = f'{config.get("llm_provider", "")}|{config.get("llm_model", "")}'
     if form is not None:
         selected = form.get("model", "")
-        config = {name: form.get(name, "")[:24] for name in ("min_score", "max_posts")}
+        config = {**config, **{name: form[name] for name in ("min_score", "max_posts", "schedule_time",
+                                                           "schedule_days", "schedule_timezone") if name in form}}
+        config["schedule_paused"] = form.get("schedule_paused") == "on"
         config.update({f"{key}_enabled": form.get(f"{key}_enabled") == "on" for key in CHANNELS})
     configured = data["configured"]
     flags = {True: f"{emoji(SUCCESS)}Configurada", False: f"{emoji(WARNING)}Ausente"}
@@ -481,25 +496,32 @@ def settings_view(data, token, allow_actions, job=None, *, form=None, error=None
         f'{" checked" if config.get(f"{key}_enabled") is True else ""}>{label}</label>'
         for key, label in CHANNELS.items()
     )
+    destinations = (data.get("destinations") or {}).get("channels") or {}
+    planned = ", ".join(f"{label} {destinations.get(key, '· destino sem observação')}"
+                        for key, label in CHANNELS.items() if active.get(key + "_enabled"))
     alert = f'<p class="notice settings-error" role="alert">{emoji(WARNING)}{e(error)}</p>' if error else ""
     editable = allow_actions and not pending
+    snapshot_label = "Revisão aplicada" if data.get("initialized", True) else "Valores provisórios · aguardando migração no host · revisão"
     button = '<button type="submit">Salvar configuração</button>' if editable else ""
     return f"""<div class="grid grid-cols-1! gap-4! md:grid-cols-2!"><section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>{emoji("⚙️")}Geração e canais</h2>
 {alert}{_settings_feedback(job)}
-<p class="meta">Revisão aplicada <strong>{e(data.get("revision", 0))}</strong> · Modelo ativo <code>{e(active.get("llm_model"))}</code></p>
+<p class="meta">{e(snapshot_label)} <strong>{e(data.get("revision", 0))}</strong> · Modelo ativo <code>{e(active.get("llm_model"))}</code></p>
 <form method="post" action="/acao/settings">
 <input type="hidden" name="csrf" value="{e(token) if allow_actions else ''}">
 <input type="hidden" name="request_id" value="{secrets.token_hex(16)}">
 <input type="hidden" name="expected_revision" value="{e(form.get('expected_revision', '') if form else data.get('revision', 0))}">
 <fieldset class="stack"{"" if editable else " disabled"}>
-<label>{model_label}<select name="model" required>{"".join(options)}</select></label>
+<fieldset><legend>Inteligência artificial</legend><label>{model_label}<select name="model" required>{"".join(options)}</select></label></fieldset>
+<fieldset class="stack"><legend>Seleção de notícias</legend>
 <label>Notícias com pontuação acima de<input name="min_score" type="number" min="0" max="10000" value="{e(config.get("min_score"))}" required></label>
 <label>Máximo de notícias por edição<input name="max_posts" type="number" min="1" max="15" value="{e(config.get("max_posts"))}" required></label>
-<p class="meta">Mantenha pelo menos um canal com credenciais configuradas.</p>
-{channels}
+</fieldset><fieldset class="stack"><legend>Canais e destinos</legend>
+<p class="meta">Destinos ativos · {e(planned) or "Sem informação"}</p>
+{channels}</fieldset>
+{schedule_controls(config)}
 {button}
 </fieldset></form></section>
-<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>{emoji("🔑")}Credenciais</h2><p class="meta">Verificadas na última execução registrada.</p><dl class="facts">{credentials}</dl></section></div>"""
+<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>{emoji("🔑")}Credenciais</h2><p class="meta">Última observação disponível do host.</p><dl class="facts">{credentials}</dl></section></div>{admin_status(data, token, allow_actions)}"""
 
 
 def _job_edition(job):
