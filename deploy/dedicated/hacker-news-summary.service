@@ -12,7 +12,7 @@ EnvironmentFile=/etc/hacker-news/digest.env
 Environment=HN_DATA_DIR=/var/lib/hacker-news
 Environment=HN_OPERATIONS_DB=/var/lib/hacker-news-ops/operations.db
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/hacker-news/.venv/bin/python -u /opt/hacker-news/hn_summary.py --scheduled
+ExecStart=/opt/hacker-news/.venv/bin/python -u /opt/hacker-news/digest_schedule.py
 TimeoutStartSec=20min
 UMask=0007
 NoNewPrivileges=true

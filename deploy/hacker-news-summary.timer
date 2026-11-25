@@ -1,10 +1,10 @@
 [Unit]
-Description=Hacker News diariamente as 08h de Brasilia
+Description=Verifica a agenda aplicada do digest
 
 [Timer]
-OnCalendar=*-*-* 08:00:00 America/Sao_Paulo
+OnCalendar=*-*-* *:*:00
 Persistent=true
-AccuracySec=1min
+AccuracySec=5s
 Unit=hacker-news-summary.service
 
 [Install]

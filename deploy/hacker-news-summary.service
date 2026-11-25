@@ -6,7 +6,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=/root/hacker_news_script_bot
-ExecStart=/root/hacker_news_script_bot/.venv/bin/python -u /root/hacker_news_script_bot/hn_summary.py --scheduled
+ExecStart=/root/hacker_news_script_bot/.venv/bin/python -u /root/hacker_news_script_bot/digest_schedule.py
 TimeoutStartSec=20min
 UMask=0077
 NoNewPrivileges=true
