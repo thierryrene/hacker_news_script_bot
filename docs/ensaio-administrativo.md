@@ -1,0 +1,28 @@
+# Revisão de partida e ensaio administrativo
+
+A árvore de trabalho recebida descendia de ca6a860. O commit d5d3dd7 conserva as doze diferenças recebidas, inclusive o plano e a unidade do Telegram que não estavam rastreados. A autoria individual dessas mudanças não consta do Git. Esta cópia de integração permite comparar, reproduzir e voltar ao estado de partida sem modificar o índice da árvore de desenvolvimento.
+
+## Evidência de 25/11/2026
+
+A suíte original passou com 105 testes usando o Python 3.12 de /opt/hacker-news/.venv, HOME e HN_DATA_DIR temporários, HN_OPERATIONS_DB isolado e ambiente sem credenciais. test_runner e test_generation exercitam geração, prévia, falha da fonte e transporte simulados.
+
+O diretório /opt/hacker-news não tem metadados Git. A comparação de bytes identificou geração (SHA-256 fb70ffcf83d75114…), runner (a5fd6fb004c5618c…), bot (fb221a179ff060cb…) e menu (30cf558395aba2c4…) idênticos à árvore local recebida. O host tem versões diferentes de operations.py (56e469c80ad1c929…), settings.py (bd75bd260d90e290…), dashboard.py (a3bb6a624b27d76e…) e dashboard_backend.py (4321ff7d12c34ab4…). Os módulos do Radar e o scheduler da newsletter conferem nas respectivas subpastas. As unidades dedicadas do resumo, worker, bot e painel, as de newsletter e Radar e os timers conferem com /etc/systemd/system. Há um drop-in network.conf no painel local. A composição declara hn-fastdigest-dashboard:05c6d7e, UID:GID 994:987, /state gravável e login montado somente para leitura. A API Docker e o barramento systemd recusaram a consulta no ambiente de ensaio. O ID da imagem em execução e o estado vivo das unidades exigem verificação pelo operador.
+
+O journal do resumo registrou as edições agendadas 3–7 como parciais, com partes sem confirmação e saída 1, antes deste trabalho. A última usava gemini-3.5-flash-lite. O diagnóstico por canal depende do histórico de entregas. /var/lib/hacker-news e /var/lib/hacker-news-radar têm modo 0700, /var/lib/hacker-news-ops tem modo 2770. O sandbox não tem leitura do conteúdo. A cópia de produção e a verificação da restauração de produção ficam pendentes. Para um backup com o SQLite ativo, o operador deve usar Connection.backup para copiar cada base para diretório privado e fazer integrity_check numa segunda cópia restaurada. Coordenar a pausa de escritores antes de um ponto de restauração comum entre bases. Nunca transportar credenciais para o ensaio.
+
+## Inventário inicial por responsável
+
+| Campos e origem no baseline | Padrão / validação | Consumidor, aplicação e evidência |
+|---|---|---|
+| B · llm_provider, llm_model | Gemini 2.5 Flash na instalação vazia, par presente em settings.PROVIDERS. JSON legado seguido da última configuração SQLite | Worker ao iniciar execução, bot/painel consultam o catálogo. test_settings e test_runner |
+| B · min_score, max_posts | 50, 15. Inteiros 0–10000 e 1–15. Consulta topstories considera 60 candidatos e nota estritamente superior | Coleta da próxima geração. test_generation |
+| D · telegram_enabled, whatsapp_enabled | Ambos ativos, ao menos um ativo. Referências TELEGRAM_CHAT_ID e WHATSAPP_NUMBER são destinos restritos | Worker ao preparar entrega, status por parte. test_delivery e test_runner |
+| E · dias, hora, fuso, pausa | Todos os dias, 08h00, America/Sao_Paulo, ativo. O timer instalado contém a agenda inicial | Host reserva ocorrência. Próxima execução é estado do agendador |
+| F · instrução de abertura, notícias e comentários, templates e seções | Importar texto e ordem de hn_summary. JSON estruturado, limites de transporte e sanitização ficam no código | Gerador na próxima prévia. test_generation e test_hn_summary |
+| F · limites de comentários, extração, TTL e crescimento | 5 comentários, 400 caracteres por comentário. CACHE_TTL_DAYS=7, 0 desativa expiração. COMMENT_REFRESH_GROWTH=0.25 | Coleta e cache na geração. test_cache |
+| G · credenciais dos provedores, token do bot e conexão Evolution | Somente referência e estado. Chaves de settings.PROVIDERS e runtime_config.CHANNELS. IDs de administradores distintos dos destinos | Host, bot e transportes após aplicar. test_delivery e test_telegram_menu |
+| G · séries, revisões, horários e exportação | Agenda por série no Estúdio. Scheduler periódico de 15 minutos | newsletter/studio.db isolado, test_newsletter_studio |
+| G · Radar, janela de coleta, orçamento e revisão | Slots de 2h, janela de 90 dias, 3 chamadas/dia e revisão semanal segunda 10h45 | Radar tem SQLite próprio e publica report.json. test_radar_collect e test_radar_integration |
+| A/C · login, sessão, permissões, caminhos | Segredo de login fornecido pelo operador, sem valor no inventário. Host monta arquivo de login e estado operacional | Ambos os painéis, validação por rota. test_dashboard |
+
+O esquema inicial é aditivo, definido em operations.SCHEMA, cache.init_db, newsletter_studio e radar_collect.SCHEMA. As bases sintéticas iniciais usam user_version 0. O número correspondente de produção não pôde ser lido.
