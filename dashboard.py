@@ -179,6 +179,10 @@ def _mutation(backend, action, form, actor):
                 raise HttpError(409, "Este canal não tem uma entrega disponível para repetição.")
             args["channel"] = channel
     if action == "settings":
+        revision = form.get("expected_revision", "")
+        if not re.fullmatch(r"[0-9]{1,18}", revision):
+            raise HttpError(400, "Recarregue a revisão da configuração.")
+        args["expected_revision"] = int(revision)
         args["config"] = _config(form, backend.get_settings()["providers"])
     try:
         job_id = backend.submit(action, actor, args)

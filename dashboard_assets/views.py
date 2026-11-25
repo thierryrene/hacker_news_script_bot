@@ -451,7 +451,7 @@ def settings_view(data, token, allow_actions, job=None, *, form=None, error=None
     pending = bool(job and job.get("status") in SETTINGS_PENDING)
     config = active
     if job and (pending or job.get("status") == "failed") and job.get("config"):
-        config = job["config"]
+        config = {**config, **job["config"]}
     selected = f'{config.get("llm_provider", "")}|{config.get("llm_model", "")}'
     if form is not None:
         selected = form.get("model", "")
@@ -486,10 +486,11 @@ def settings_view(data, token, allow_actions, job=None, *, form=None, error=None
     button = '<button type="submit">Salvar configuração</button>' if editable else ""
     return f"""<div class="grid grid-cols-1! gap-4! md:grid-cols-2!"><section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>{emoji("⚙️")}Geração e canais</h2>
 {alert}{_settings_feedback(job)}
-<p class="meta">Modelo ativo <code>{e(active.get("llm_model"))}</code></p>
+<p class="meta">Revisão aplicada <strong>{e(data.get("revision", 0))}</strong> · Modelo ativo <code>{e(active.get("llm_model"))}</code></p>
 <form method="post" action="/acao/settings">
 <input type="hidden" name="csrf" value="{e(token) if allow_actions else ''}">
 <input type="hidden" name="request_id" value="{secrets.token_hex(16)}">
+<input type="hidden" name="expected_revision" value="{e(form.get('expected_revision', '') if form else data.get('revision', 0))}">
 <fieldset class="stack"{"" if editable else " disabled"}>
 <label>{model_label}<select name="model" required>{"".join(options)}</select></label>
 <label>Notícias com pontuação acima de<input name="min_score" type="number" min="0" max="10000" value="{e(config.get("min_score"))}" required></label>

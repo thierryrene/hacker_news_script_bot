@@ -8,11 +8,10 @@ import os
 import re
 import subprocess
 
-import settings
 from dashboard_analytics import build_report
 from dashboard_editorial import build_editorial
 from operations import Store
-from runtime_config import CHANNELS, configuration, validated_config
+from runtime_config import CHANNELS, model_catalog, request_change, snapshot
 
 
 def _next_run():
@@ -102,7 +101,7 @@ class DashboardBackend:
         )), None)
         edition_deliveries = store.list_deliveries(edition['id']) if edition else []
         stats = (store.latest_run_with_stats() or {}).get('stats') or {}
-        cfg = configuration(store, defaults=stats.get('active_config'))
+        cfg = snapshot(store)['config']
         configured = stats.get('configured', {})
         channels, edition_channels = {}, {}
         deliveries = store.latest_deliveries()
@@ -194,28 +193,17 @@ class DashboardBackend:
     def get_settings_job(self, job_id):
         return self._read().get_settings_job(job_id)
 
-    def _providers(self, config):
-        providers = {
-            key: {'label': value['label'], 'models': value['models']}
-            for key, value in settings.PROVIDERS.items()
-        }
-        if self.gemini_models is not None:
-            catalog = {item['id']: item for item in providers['gemini']['models']}
-            offered = [catalog[model] for model in self.gemini_models if model in catalog]
-            active = config.get('llm_model') if config.get('llm_provider') == 'gemini' else None
-            if active in catalog and active not in self.gemini_models:
-                offered.append({**catalog[active], 'label': f"{catalog[active]['label']} · modelo ativo"})
-            providers['gemini']['models'] = offered
-        return {'gemini': providers['gemini']} if self.gemini_only else providers
-
     def get_settings(self):
         store = self._read()
         stats = (store.latest_run_with_stats() or {}).get('stats') or {}
-        config = configuration(store, defaults=stats.get('active_config'))
+        active = snapshot(store)
         return {
-            'config': config,
-            'providers': self._providers(config),
+            **active,
+            'providers': model_catalog(active['config'], gemini_only=self.gemini_only,
+                                       gemini_models=self.gemini_models),
             'configured': stats.get('configured', {}),
+            'history': store.config_revisions(),
+            'settings_jobs': [job for job in store.list_jobs() if job['action'] == 'settings'],
         }
 
     def submit(self, action, actor, args):
@@ -244,11 +232,16 @@ class DashboardBackend:
         elif action == 'settings':
             if not isinstance(args.get('config'), dict):
                 raise ValueError('Configuração inválida.')
-            config = validated_config(args['config'])
-            allowed = self.get_settings()['providers'].get(config['llm_provider'], {}).get('models', [])
-            if config['llm_model'] not in {model['id'] for model in allowed}:
+            current = self.get_settings()
+            config = args['config']
+            provider = config.get('llm_provider', current['config']['llm_provider'])
+            model = config.get('llm_model', current['config']['llm_model'])
+            if model not in {item['id'] for item in current['providers'].get(provider, {}).get('models', [])}:
                 raise ValueError('Modelo indisponível neste painel.')
-            sanitized['config'] = config
+            changes = {k: v for k, v in config.items() if v != current['config'].get(k)}
+            return request_change(Store(self.path), changes, actor=actor, origin='dashboard',
+                                  expected_revision=args.get('expected_revision', current['revision']),
+                                  request_id=request_id or os.urandom(16).hex())
         elif action != 'preview':
             raise ValueError('Ação inválida.')
         dedupe_key = f'{action}:{actor}:{request_id}' if request_id else None
