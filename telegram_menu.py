@@ -129,7 +129,7 @@ def status_text():
             lines.append('Worker sem sinal recente desde ' + escape(last.isoformat()) + '.')
     else:
         lines.append('Worker ainda sem sinal registrado.')
-    if not state['revision']:
+    if not state['initialized']:
         lines.append('Aguardando a configuração inicial do worker.')
     return '\n'.join(lines)
 
