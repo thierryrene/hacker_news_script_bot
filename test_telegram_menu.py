@@ -12,6 +12,7 @@ import settings
 from dashboard_backend import DashboardBackend
 from operations import Store
 from runner import process_next
+from runtime_config import migrate_config, snapshot
 import telegram_menu
 
 
@@ -21,9 +22,9 @@ class TelegramMenuTests(unittest.TestCase):
         self._orig_path = settings.SETTINGS_PATH
         settings.SETTINGS_PATH = os.path.join(self._tmp.name, 'settings.json')
         env = patch.dict(os.environ, {
-            'TELEGRAM_CHAT_ID': '100', 'TELEGRAM_ADMIN_IDS': '200,300', 'ANTHROPIC_API_KEY': 'fake',
+            'TELEGRAM_CHAT_ID': '100', 'TELEGRAM_BOT_TOKEN': 'fake', 'GEMINI_API_KEY': 'fake', 'TELEGRAM_ADMIN_IDS': '200,300', 'ANTHROPIC_API_KEY': 'fake',
             'HN_OPERATIONS_DB': os.path.join(self._tmp.name, 'operations.db'),
-        })
+        }, clear=True)
         env.start()
         self.addCleanup(env.stop)
 
@@ -43,20 +44,35 @@ class TelegramMenuTests(unittest.TestCase):
     @patch('telegram_menu.telegram.edit_message')
     @patch('telegram_menu.telegram.answer_callback')
     def test_set_model_callback(self, mock_answer, mock_edit):
+        original = migrate_config(Store())
+        rows = telegram_menu.models_markup('anthropic')['inline_keyboard']
+        data = next(row[0]['callback_data'] for row in rows if 'Haiku' in row[0]['text'])
         callback = {
             'id': 'cb1',
-            'data': 's:anthropic:claude-3-5-haiku-20241022',
+            'data': data,
             'from': {'id': 200},
             'message': {'chat': {'id': 100}, 'message_id': 1},
         }
         telegram_menu.handle_callback('token', callback)
         mock_edit.assert_called_once()
         mock_answer.assert_called_once()
-        cfg = Store(readonly=True).get_config()
+        self.assertIn('Aguardando o worker', mock_edit.call_args.args[3])
+        self.assertEqual(snapshot(Store(readonly=True)), original)
+        self.assertTrue(process_next())
+        cfg = snapshot(Store(readonly=True))['config']
         self.assertEqual(cfg['llm_provider'], 'anthropic')
         self.assertEqual(cfg['llm_model'], 'claude-3-5-haiku-20241022')
         panel = DashboardBackend(path=os.environ['HN_OPERATIONS_DB'])
         self.assertEqual(panel.get_settings()['config']['llm_model'], cfg['llm_model'])
+
+        telegram_menu.handle_callback('token', {**callback, 'id': 'outro-callback'})
+        self.assertTrue(process_next())
+        rejected = Store().list_jobs()[0]
+        self.assertEqual(rejected['status'], 'failed')
+        telegram_menu.handle_callback('token', {**callback, 'data': f'n:job:{rejected["id"]}'})
+        self.assertIn('rejeitada', mock_edit.call_args.args[3])
+        self.assertIn('08:00', telegram_menu.status_text())
+        self.assertIn('WhatsApp', telegram_menu.status_text())
 
     @staticmethod
     def digest_callback(callback_id, chat_id=999, user_id=200):

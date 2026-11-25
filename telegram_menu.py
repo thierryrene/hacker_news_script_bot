@@ -1,14 +1,16 @@
 """Construção e handlers do menu /menu do bot Telegram."""
 
+from datetime import datetime, timedelta, timezone
+import hashlib
+from html import escape
 import os
 import sqlite3
 
 from requests import RequestException
 
-import settings as app_settings
 import telegram
-from operations import BusyError, Store
-from runtime_config import configuration, connection_flags
+from operations import Store
+from runtime_config import connection_flags, model_catalog, request_change, snapshot
 
 
 def _btn(text, callback_data):
@@ -19,14 +21,14 @@ def _keyboard(rows):
     return {'inline_keyboard': rows}
 
 
-def _config():
-    return configuration(Store(readonly=True))
+def _state():
+    return snapshot(Store(readonly=True))
 
 
 def _labels(config):
-    provider = app_settings.PROVIDERS[config['llm_provider']]
+    provider = model_catalog(config)[config['llm_provider']]
     model = next((m['label'] for m in provider['models'] if m['id'] == config['llm_model']), config['llm_model'])
-    return f'{provider["emoji"]} {provider["label"]}', model
+    return escape(provider['label']), escape(model)
 
 
 def main_menu_markup():
@@ -39,36 +41,41 @@ def main_menu_markup():
 
 def providers_markup():
     rows = []
-    for provider_id, provider in app_settings.PROVIDERS.items():
+    for provider_id, provider in model_catalog(_state()['config']).items():
         rows.append([_btn(
-            f"{provider['emoji']} {provider['label']}",
+            provider['label'],
             f'n:p:{provider_id}',
         )])
     rows.append([_btn('« Voltar', 'n:main')])
     return _keyboard(rows)
 
 
+def _model_key(provider, model):
+    # Telegram limits callback_data to 64 bytes, including the displayed revision.
+    return hashlib.sha256(f'{provider}/{model}'.encode()).hexdigest()[:20]
+
+
 def models_markup(provider_id):
-    provider = app_settings.get_provider(provider_id)
+    state = _state()
+    current = state['config']
+    provider = model_catalog(current).get(provider_id)
     if not provider:
         return main_menu_markup()
-
     rows = []
-    current = _config()
     for model in provider['models']:
         prefix = '✅ ' if (
             current['llm_provider'] == provider_id and current['llm_model'] == model['id']
         ) else ''
         rows.append([_btn(
             f'{prefix}{model["label"]}',
-            f's:{provider_id}:{model["id"]}',
+            f's:{state["revision"]}:{_model_key(provider_id, model["id"])}',
         )])
     rows.append([_btn('« Provedores', 'n:model'), _btn('« Menu', 'n:main')])
     return _keyboard(rows)
 
 
 def main_menu_text():
-    provider_label, model_label = _labels(_config())
+    provider_label, model_label = _labels(_state()['config'])
     return (
         '<b>⚙️ Configurações — HN FastDigest</b>\n\n'
         f'Modelo atual: <b>{provider_label}</b>\n'
@@ -81,36 +88,74 @@ def providers_text():
     return (
         '<b>🤖 Modelo de resumo</b>\n\n'
         'Selecione o provedor de IA.\n'
-        'A chave de API correspondente precisa estar no <code>.env</code>.'
+        'O worker verifica a credencial ao aplicar a mudança.'
     )
 
 
 def models_text(provider_id):
-    provider = app_settings.get_provider(provider_id)
+    provider = model_catalog(_state()['config']).get(provider_id)
     if not provider:
         return main_menu_text()
     return (
-        f"<b>{provider['emoji']} {provider['label']}</b>\n\n"
+        f"<b>{escape(provider['label'])}</b>\n\n"
         'Escolha o modelo para os resumos:'
     )
 
 
 def status_text():
-    cfg = _config()
+    store = Store(readonly=True)
+    state = snapshot(store)
+    cfg = state['config']
     provider_label, model_label = _labels(cfg)
-    ok, err = app_settings.validate_provider_api_key(cfg['llm_provider'])
-    key_status = '✅ configurada' if ok else f'❌ {err}'
-
+    ok = connection_flags().get(cfg['llm_provider'])
+    days = ('seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom')
+    schedule = ', '.join(days[d - 1] for d in cfg['schedule_days'])
+    channels = ', '.join(label for key, label in [('telegram', 'Telegram'), ('whatsapp', 'WhatsApp')]
+                         if cfg[key + '_enabled'])
     lines = [
-        '<b>📋 Configuração atual</b>\n',
-        f'Provedor: <b>{provider_label}</b>',
-        f'Modelo: <code>{cfg["llm_model"]}</code> ({model_label})',
-        f'API key: {key_status}',
+        f'<b>📋 Configuração · revisão {state["revision"]}</b>',
+        f'Provedor: {provider_label}',
+        f'Modelo: <code>{escape(cfg["llm_model"])}</code> ({model_label})',
+        'Credencial: ' + ('presente' if ok else 'ausente'),
+        f'Nota mínima: {cfg["min_score"]} · Máximo de posts: {cfg["max_posts"]}',
+        f'Canais ativos: {channels}',
+        f'Agenda: {schedule}, {cfg["schedule_time"]} ({escape(cfg["schedule_timezone"])})'
+        + (' · pausada' if cfg['schedule_paused'] else ''),
     ]
-    if cfg.get('updated_at'):
-        lines.append(f"Atualizado em: <code>{cfg['updated_at']}</code>")
-    lines.append('\nUse /menu para alterar.')
+    observed = store.worker_state()
+    if observed and observed.get('seen_at'):
+        last = datetime.fromisoformat(observed['seen_at'])
+        if datetime.now(timezone.utc) - last > timedelta(minutes=5):
+            lines.append('Worker sem sinal recente desde ' + escape(last.isoformat()) + '.')
+    else:
+        lines.append('Worker ainda sem sinal registrado.')
+    if not state['revision']:
+        lines.append('Aguardando a configuração inicial do worker.')
     return '\n'.join(lines)
+
+
+def _settings_result(store, job_id):
+    job = store.get_settings_job(job_id)
+    if not job:
+        return 'Solicitação não encontrada.'
+    if job['status'] == 'completed':
+        revision = (job.get('result') or {}).get('revision')
+        return f'Solicitação #{job_id} aplicada' + (f' na revisão {revision}.' if revision else '.')
+    if job['status'] == 'queued':
+        return f'Solicitação #{job_id} na fila. Aguardando o worker. A configuração continua na revisão aplicada.'
+    if job['status'] == 'running':
+        return f'O worker está processando a solicitação #{job_id}.'
+    return f'Solicitação #{job_id} rejeitada. {escape(job.get("error") or "Consulte o histórico.")}'
+
+
+def _show_settings_result(token, chat_id, message_id, job_id):
+    telegram.edit_message(
+        token, chat_id, message_id, _settings_result(Store(readonly=True), job_id),
+        reply_markup=_keyboard([
+            [_btn('Consultar resultado', f'n:job:{job_id}')],
+            [_btn('Recarregar modelos', 'n:model'), _btn('Ver configuração', 'n:status')],
+        ]),
+    )
 
 
 def is_authorized(chat_id, user_id):
@@ -175,39 +220,35 @@ def handle_callback(token, callback_query):
         telegram.answer_callback(token, callback_id)
         return
 
+    if data.startswith('n:job:') and data[6:].isascii() and data[6:].isdigit():
+        _show_settings_result(token, chat_id, message_id, int(data[6:]))
+        telegram.answer_callback(token, callback_id)
+        return
+
     if data.startswith('s:'):
-        _, provider_id, model_id = data.split(':', 2)
         try:
-            provider = app_settings.PROVIDERS.get(provider_id)
-            if not provider or model_id not in {m['id'] for m in provider['models']}:
-                raise ValueError('Provedor ou modelo inválido.')
-            if not connection_flags()[provider_id]:
-                raise ValueError('Credencial do provedor não configurada.')
-            store = Store()
-            with store.lock():
-                store.save_config({**configuration(store), 'llm_provider': provider_id, 'llm_model': model_id},
-                                  f'telegram:{user_id}')
-        except BusyError:
-            telegram.answer_callback(token, callback_id, 'Aguarde o digest em andamento.', show_alert=True)
-            return
+            _, revision, key = data.split(':')
+            if not revision.isascii() or not revision.isdigit():
+                raise ValueError('Menu antigo. Reabra /menu para escolher o modelo.')
+            catalog = model_catalog(_state()['config'])
+            selected = next(((pid, model['id']) for pid, provider in catalog.items()
+                             for model in provider['models'] if _model_key(pid, model['id']) == key), None)
+            if not selected:
+                raise ValueError('Modelo indisponível. Recarregue o menu.')
+            provider_id, model_id = selected
+            job_id = request_change(
+                Store(), {'llm_provider': provider_id, 'llm_model': model_id},
+                actor=f'telegram:{user_id}', origin='telegram', expected_revision=int(revision),
+                request_id=f'telegram-{callback_id}',
+            )
         except ValueError as err:
             telegram.answer_callback(token, callback_id, str(err), show_alert=True)
             return
-        provider_label, model_label = _labels(_config())
-        telegram.edit_message(
-            token, chat_id, message_id,
-            (
-                '<b>✅ Modelo atualizado</b>\n\n'
-                f'Provedor: <b>{provider_label}</b>\n'
-                f'Modelo: <code>{model_label}</code>\n\n'
-                'Próximo digest usará esta configuração.'
-            ),
-            reply_markup=_keyboard([
-                [_btn('« Menu', 'n:main')],
-                [_btn('🚀 Enviar digest agora', 'a:run')],
-            ]),
-        )
-        telegram.answer_callback(token, callback_id, 'Modelo salvo!')
+        except (OSError, sqlite3.Error):
+            telegram.answer_callback(token, callback_id, 'Fila indisponível. Reabra /menu.', show_alert=True)
+            return
+        _show_settings_result(token, chat_id, message_id, job_id)
+        telegram.answer_callback(token, callback_id, f'Solicitação #{job_id} registrada.')
         return
 
     if data == 'a:run':
