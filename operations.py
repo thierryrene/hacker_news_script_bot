@@ -433,7 +433,7 @@ class Store:
             return cursor.lastrowid
         return conn.execute('SELECT id FROM jobs WHERE dedupe_key = ?', (dedupe_key,)).fetchone()[0]
 
-    def enqueue_telegram_digest(self, chat_id, user_id, callback_id):
+    def enqueue_telegram_digest(self, chat_id, user_id, callback_id, *, fingerprint=None):
         dedupe_key = f'telegram_digest:{callback_id}'
         with self._connection(write=True) as conn:
             duplicate = conn.execute(
@@ -447,7 +447,8 @@ class Store:
                    AND status IN ('queued', 'running') ORDER BY id LIMIT 1""",
             ).fetchone()
             job_id = active['id'] if active else self._enqueue(
-                conn, 'telegram_digest', f'telegram:{user_id}', {}, dedupe_key,
+                conn, 'telegram_digest', f'telegram:{user_id}',
+                {'fingerprint': fingerprint} if fingerprint is not None else {}, dedupe_key,
             )
             conn.execute(
                 'INSERT INTO telegram_digest_requests(callback_id, job_id, chat_id) VALUES (?, ?, ?)',

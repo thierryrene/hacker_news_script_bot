@@ -96,3 +96,28 @@ class ConfigContractTest(unittest.TestCase):
         self.assertEqual(cfg.configuration(self.store, defaults={'min_score': 11})['min_score'], 50)
         self.store.observe_worker({'configured': {'gemini': False}})
         self.assertEqual(self.store.worker_state()['configured'], {'gemini': False})
+
+    def test_destination_changed_after_confirmation_requires_new_confirmation(self):
+        from delivery import destinations
+        credentials = {'TELEGRAM_BOT_TOKEN': 'fake', 'TELEGRAM_CHAT_ID': '-1000001'}
+        with patch.dict(os.environ, credentials):
+            old = destinations(cfg.DEFAULTS)
+        run = self.store.begin_run('preview', 'test', 'gemini', 'model')
+        edition_id = self.store.create_edition(run, {'destinations': old}, 'draft')
+        with patch.dict(os.environ, {**credentials, 'TELEGRAM_CHAT_ID': '-1000002'}):
+            for action in ('publish', 'retry', 'telegram_digest'):
+                with self.subTest(action=action):
+                    self.store.enqueue(action, 'operator', {'edition_id': edition_id,
+                                       'channel': 'telegram', 'fingerprint': old['fingerprint']})
+                    with patch('runner._run') as generate, patch('runner._finish_delivery') as send:
+                        process_next(store=self.store)
+                        generate.assert_not_called()
+                        send.assert_not_called()
+                    self.assertIn('destinos', self.store.list_jobs()[0]['error'])
+            current = self.store.worker_state()['destinations']
+            self.assertNotEqual(old['fingerprint'], current['fingerprint'])
+            self.assertNotIn('1000002', str(current))
+            self.store.enqueue('publish', 'operator', {'edition_id': edition_id, 'fingerprint': current['fingerprint']})
+            with patch('runner._finish_delivery', return_value=('completed', None)) as send:
+                process_next(store=self.store)
+                send.assert_called_once()

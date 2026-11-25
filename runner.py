@@ -3,9 +3,20 @@
 import time
 
 import cache
-from delivery import render_edition, send_edition
+from delivery import destinations, render_edition, send_edition
 from operations import BusyError, Store
 from runtime_config import CHANNELS, DEFAULTS, configuration, connection_flags, migrate_config, validated_config
+
+
+def observe_host(store):
+    config = configuration(store)
+    store.observe_worker({'configured': connection_flags(), 'destinations': destinations(config)})
+
+
+def _confirm_destinations(config, fingerprint):
+    current = destinations(config)
+    if not current['channels'] or fingerprint != current['fingerprint']:
+        raise ValueError('Os destinos mudaram ou estão indisponíveis. Confira os canais e confirme novamente.')
 
 
 def _finish_delivery(store, edition, config, *, channel=None):
@@ -46,6 +57,7 @@ def _run(store, origin, actor, preview, *, use_cache=True):
             degraded = bool(stats.get('degraded'))
             content['degraded'] = degraded
             content['config_revision'] = active['revision']
+            content['destinations'] = destinations(config)
             content['preview'] = render_edition(
                 content, shorten=not preview and config['whatsapp_enabled'] and flags['whatsapp'],
             )
@@ -90,6 +102,8 @@ def _job_action(store, job):
     if action == 'preview':
         return _run(store, 'preview', job['actor'], True)
     if action == 'telegram_digest':
+        if 'fingerprint' in args:
+            _confirm_destinations(configuration(store), args['fingerprint'])
         return _run(store, 'telegram', job['actor'], False)
     if action == 'settings':
         migrate_config(store)
@@ -117,6 +131,9 @@ def _job_action(store, job):
         raise ValueError('Esta edição já saiu do estado de prévia.')
     channel = args.get('channel') if action == 'retry' else None
     config = configuration(store)
+    # Old jobs predate the form field. Use the preview projection when it exists.
+    saved = edition['content'].get('destinations') or {}
+    _confirm_destinations(config, args.get('fingerprint', saved.get('fingerprint')))
     if action == 'retry':
         if channel not in CHANNELS or not (config[channel + '_enabled'] and connection_flags()[channel]):
             raise ValueError('Canal desabilitado ou sem credenciais.')
@@ -151,6 +168,7 @@ def process_next(path=None, *, store=None):
                 else:
                     status = 'failed'
                 store.finish_job(job['id'], status, result=result, error=result.get('error'))
+            observe_host(store)
             return True
     except BusyError:
         return False
@@ -163,7 +181,7 @@ def work_forever():
     while True:
         now = time.monotonic()
         if last_observation is None or now - last_observation >= 15:
-            store.observe_worker({'configured': connection_flags()})
+            observe_host(store)
             last_observation = now
         if not process_next(store=store):
             time.sleep(2)
