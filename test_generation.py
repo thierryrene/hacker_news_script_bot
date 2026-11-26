@@ -56,7 +56,8 @@ class GenerationTests(unittest.TestCase):
         load_comments.assert_called_once_with([6])
         self.assertEqual(summarize.call_args.kwargs, {'provider': 'openai', 'model': 'gpt-4o'})
         self.assertEqual(save_post.call_count, 2)
-        save_comment.assert_called_once_with(2, 'Discussão atual.', 1, 'cético')
+        self.assertEqual(save_comment.call_args.args, (2, 'Discussão atual.', 1, 'cético'))
+        self.assertTrue(save_comment.call_args.kwargs['signature'])
         save_last_run.assert_not_called()
 
     def test_invalid_duplicate_and_missing_summaries_do_not_enter_cache(self):

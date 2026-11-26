@@ -1,5 +1,8 @@
 """Executa o digest e as ações da fila usando a mesma trava."""
 
+import json
+import os
+import tempfile
 import time
 
 import cache
@@ -10,7 +13,19 @@ from runtime_config import CHANNELS, DEFAULTS, configuration, connection_flags, 
 
 def observe_host(store):
     config = configuration(store)
-    store.observe_worker({'configured': connection_flags(), 'destinations': destinations(config)})
+    store.observe_worker({'configured': connection_flags(config=config), 'destinations': destinations(config)})
+    if os.environ.get('HN_RADAR_POLICY_PATH'):
+        path = os.environ['HN_RADAR_POLICY_PATH']
+        policy = {key: value for key, value in config.items() if key.startswith(('radar_', 'schedule_'))}
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), mode='w', encoding='utf-8', delete=False) as stream:
+            try:
+                json.dump(policy, stream)
+                stream.flush()
+                os.fchmod(stream.fileno(), 0o640)
+                os.replace(stream.name, path)
+            finally:
+                if os.path.exists(stream.name):
+                    os.unlink(stream.name)
 
 
 def _confirm_destinations(config, fingerprint):
@@ -20,6 +35,8 @@ def _confirm_destinations(config, fingerprint):
 
 
 def _finish_delivery(store, edition, config, *, channel=None):
+    if channel is None:
+        store.record_edition_destinations(edition['id'], destinations(config))
     store.set_edition_status(edition['id'], 'publishing')
     status, error = send_edition(store, edition, config, retry_channel=channel)
     latest = store.newest_accepted_edition()
@@ -38,7 +55,7 @@ def _run(store, origin, actor, preview, *, use_cache=True):
 
     active = migrate_config(store)
     config = active['config']
-    flags = connection_flags()
+    flags = connection_flags(config=config)
     run_id = store.begin_run(origin, actor or origin, config['llm_provider'], config['llm_model'],
                              config_revision=active['revision'])
     print(f'Digest #{run_id}: {origin}, {config["llm_provider"]}/{config["llm_model"]}', flush=True)
@@ -107,18 +124,25 @@ def _job_action(store, job):
         return _run(store, 'telegram', job['actor'], False)
     if action == 'settings':
         migrate_config(store)
-        flags = connection_flags()
-
         def validate(values, changes):
             config = validated_config(values)
+            flags = connection_flags(config=config)
             if ('llm_provider' in changes or 'llm_model' in changes) and not flags[config['llm_provider']]:
                 raise ValueError('A credencial do provedor ainda não está configurada no servidor.')
-            if (any(name + '_enabled' in changes for name in CHANNELS) and
+            if (any(name + suffix in changes for name in CHANNELS for suffix in ('_enabled', '_destination')) and
                     not any(config[name + '_enabled'] and flags[name] for name in CHANNELS)):
                 raise ValueError('Ative um canal com credenciais configuradas no servidor.')
             return config
 
         return store.apply_config_job(job, DEFAULTS, validate)
+    if action in ('connection-check', 'test-delivery'):
+        from delivery import test_integration
+
+        config = configuration(store)
+        if action == 'test-delivery':
+            _confirm_destinations(config, args.get('fingerprint'))
+        test_integration(args['target'], config, send=action == 'test-delivery')
+        return {'status': 'completed', 'integration': args['target']}
     if action == 'scheduled_digest':
         from digest_schedule import execute_reserved
         return execute_reserved(store, job, _run)
@@ -132,10 +156,10 @@ def _job_action(store, job):
     channel = args.get('channel') if action == 'retry' else None
     config = configuration(store)
     # Old jobs predate the form field. Use the preview projection when it exists.
-    saved = edition['content'].get('destinations') or {}
+    saved = (edition['content'].get('delivery_destinations') if channel else None) or edition['content'].get('destinations') or {}
     _confirm_destinations(config, args.get('fingerprint', saved.get('fingerprint')))
     if action == 'retry':
-        if channel not in CHANNELS or not (config[channel + '_enabled'] and connection_flags()[channel]):
+        if channel not in CHANNELS or not (config[channel + '_enabled'] and connection_flags(config=config)[channel]):
             raise ValueError('Canal desabilitado ou sem credenciais.')
         channel_parts = [row for row in store.list_deliveries(edition['id']) if row['channel'] == channel]
         if not any(row['status'] in ('pending', 'failed') for row in channel_parts):

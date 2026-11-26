@@ -11,6 +11,7 @@ WorkingDirectory=/opt/hacker-news/radar
 EnvironmentFile=/etc/hacker-news/radar.env
 Environment=PYTHONPATH=/opt/hacker-news/radar:/opt/hacker-news
 Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HN_RADAR_POLICY_PATH=/var/lib/hacker-news-ops/radar-policy.json
 ExecStart=/opt/hacker-news/.venv/bin/python -u /opt/hacker-news/radar/radar_runner.py --state=/var/lib/hacker-news-radar --output=/var/lib/hacker-news-ops/radar/report.json collect
 TimeoutStartSec=12min
 UMask=0027

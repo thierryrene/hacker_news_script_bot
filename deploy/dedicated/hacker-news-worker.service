@@ -8,9 +8,11 @@ User=hacker-news
 Group=hacker-news-ops
 WorkingDirectory=/opt/hacker-news
 EnvironmentFile=/etc/hacker-news/digest.env
+Environment=HN_CREDENTIAL_FILE=/var/lib/hacker-news/credentials.json
 Environment=HN_DATA_DIR=/var/lib/hacker-news
 Environment=HN_OPERATIONS_DB=/var/lib/hacker-news-ops/operations.db
 Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HN_RADAR_POLICY_PATH=/var/lib/hacker-news-ops/radar-policy.json
 ExecStart=/opt/hacker-news/.venv/bin/python -u /opt/hacker-news/hn_summary.py --worker
 Restart=on-failure
 RestartSec=5s

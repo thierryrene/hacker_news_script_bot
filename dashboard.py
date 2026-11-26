@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -38,7 +39,7 @@ TAILWIND_SCRIPT = (
     f'<script defer src="{TAILWIND_URL}" integrity="{TAILWIND_INTEGRITY}"'
     ' crossorigin="anonymous" referrerpolicy="no-referrer"></script>'
 ).encode("ascii")
-MAX_FORM_BYTES = 8192
+MAX_FORM_BYTES = 100000
 
 
 def _params(raw, limit):
@@ -52,7 +53,7 @@ def _params(raw, limit):
     return {name: values[0] for name, values in params.items()}
 
 
-def _form(env, *, max_bytes=MAX_FORM_BYTES, max_fields=16):
+def _form(env, *, max_bytes=MAX_FORM_BYTES, max_fields=48):
     if env.get("CONTENT_TYPE", "").split(";", 1)[0].lower() != "application/x-www-form-urlencoded":
         raise HttpError(415, "Use o formulário do painel para enviar esta ação.")
     try:
@@ -134,6 +135,39 @@ def _config(form, providers):
             raise HttpError(400, "Informe um fuso horário IANA válido.") from None
         config.update(schedule_days=sorted(map(int, days)), schedule_time=form["schedule_time"],
                       schedule_timezone=zone, schedule_paused=form.get("schedule_paused") == "on")
+    if "extra_models" in form:
+        try:
+            config["extra_models"] = json.loads(form["extra_models"])
+        except ValueError:
+            raise HttpError(400, "Informe o catálogo adicional em JSON.") from None
+    if "telegram_destination" in form:
+        for channel in CHANNELS:
+            config[channel + "_destination"] = form.get(channel + "_destination", "").strip()
+        ids = form.get("telegram_admin_ids", "").strip()
+        config["telegram_admin_ids"] = None if ids == "ambiente" else [
+            item.strip() for item in ids.split(",") if item.strip()]
+    if "radar_interval_hours" in form:
+        config.update(radar_interval_hours=_bounded_int(form, "radar_interval_hours", 1, 24, "o intervalo do Radar"),
+                      radar_daily_calls=_bounded_int(form, "radar_daily_calls", 0, 3, "o orçamento do Radar"),
+                      radar_paused=form.get("radar_paused") == "on")
+    if "prompt_intro" in form:
+        import editorial_config
+
+        try:
+            values = {}
+            for name, default in editorial_config.DEFAULTS.items():
+                if type(default) is bool:
+                    values[name] = form.get(name) == "on"
+                elif type(default) is int:
+                    values[name] = int(form.get(name, ""))
+                elif type(default) is float:
+                    values[name] = float(form.get(name, ""))
+                else:
+                    values[name] = form.get(name, "")
+            editorial_config.validate(values)
+        except ValueError as error:
+            raise HttpError(400, str(error)) from None
+        config.update(values)
     return config
 
 
@@ -164,6 +198,8 @@ def _mutation(backend, action, form, actor):
     if not REQUEST_ID.fullmatch(request_id):
         raise HttpError(400, "Abra o formulário novamente para criar uma solicitação válida.")
     args = {"request_id": request_id}
+    if action in ("connection-check", "test-delivery"):
+        args.update(target=form.get("target", ""), fingerprint=form.get("fingerprint", ""))
     if action in ("publish", "retry"):
         edition_id = form.get("edition_id", "")
         if not _valid_edition_id(edition_id):
@@ -172,6 +208,8 @@ def _mutation(backend, action, form, actor):
         if edition is None:
             raise HttpError(404, "Edição não encontrada.")
         args["edition_id"] = edition_id
+        if action == "publish":
+            args["fingerprint"] = form.get("fingerprint", "")
         if action == "publish" and edition.get("status") not in DRAFT_STATUSES:
             raise HttpError(409, "Somente edições em prévia podem ser publicadas.")
         if action == "retry":
@@ -292,7 +330,7 @@ def _read(backend, path, query, csrf, allow_actions, radar_enabled=False, save_d
 
 
 def create_app(backend=None, *, username=None, password=None, allow_actions=None, allow_settings=None, newsletter=None,
-               allow_preview=None, secure_cookie=None, session_clock=time.monotonic, session_ttl=8 * 3600):
+               allow_preview=None, secure_cookie=None, credential_socket=None, session_clock=time.monotonic, session_ttl=8 * 3600):
     """Painel WSGI com login e sessão revogável, inclusive nos links legados."""
     if username is None:
         username = os.environ.get("HN_DASHBOARD_USER", "admin")
@@ -392,9 +430,24 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                     body = page(result.title, body, path, allow_actions, allow_settings, radar_enabled=radar_enabled, logout_csrf=csrf)
                 if isinstance(body, str):
                     body = body.encode("utf-8")
-            elif method == "POST" and path in ("/acao/preview", "/acao/publish", "/acao/retry", "/acao/settings", "/acao/restore"):
+            elif method == "POST" and path == "/acao/rotate-credential":
+                from credential_store import send_rotation
+
+                if not allow_settings or not credential_socket:
+                    raise HttpError(403, "Troca de credenciais indisponível.")
+                _check_origin(env)
+                form = _form(env, max_bytes=8000, max_fields=3)
+                if not secrets.compare_digest(form.get("csrf", "").encode("utf-8"), csrf.encode("ascii")):
+                    raise HttpError(403, "Abra o formulário novamente.")
+                try:
+                    send_rotation(credential_socket, form.get("key", ""), form.get("value", ""), username)
+                except (OSError, ValueError):
+                    raise HttpError(503, "Troca sem confirmação. Confira a integração e tente novamente se necessário.") from None
+                code, body = 303, b""
+                headers.append(("Location", "/admin?credential=updated"))
+            elif method == "POST" and path in ("/acao/preview", "/acao/publish", "/acao/retry", "/acao/settings", "/acao/restore", "/acao/connection-check", "/acao/test-delivery"):
                 action = path.removeprefix("/acao/")
-                if not (allow_settings if action in ("settings", "restore") else allow_preview if action == "preview" else allow_actions):
+                if not (allow_settings if action in ("settings", "restore", "connection-check") else allow_preview if action == "preview" else allow_actions):
                     raise HttpError(403, "O painel está em modo leitura.")
                 form = None
                 try:
@@ -406,6 +459,19 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                                 form = None
                             raise HttpError(403, "A confirmação expirou. Revise os campos e salve novamente.")
                         raise HttpError(403, "Abra o formulário novamente para concluir a ação.")
+                    if action == "settings" and form.get("editorial_example") == "1":
+                        from editorial_config import example
+
+                        data = backend.get_settings()
+                        config = _config(form, data["providers"])
+                        content = settings_view(data, csrf, allow_settings, form=form)
+                        content += '<section class="card"><h2>Exemplo editorial</h2><pre>' + escape(example(config)) + '</pre></section>'
+                        body = page("Exemplo editorial", content, "/admin", allow_actions, allow_settings,
+                                    radar_enabled=radar_enabled, logout_csrf=csrf).encode("utf-8")
+                        body = body.replace(b'<link rel="stylesheet" href="/painel.css">', stylesheet + TAILWIND_SCRIPT, 1)
+                        start_response("200 OK", headers + [("Content-Type", content_type),
+                                                            ("Content-Length", str(len(body)))])
+                        return [body]
                     location = _mutation(backend, action, form, username)
                 except (HttpError, sqlite3.OperationalError) as error:
                     if action != "settings":
@@ -432,7 +498,16 @@ def create_app(backend=None, *, username=None, password=None, allow_actions=None
                     if auto_check:
                         headers.append(("Refresh", f"2; url=/configuracao?submitted={submitted}&check={int(check) + 1}"))
                     error = "Solicitação de configuração não encontrada." if submitted and job is None else None
-                    content = settings_view(backend.get_settings(), csrf, allow_settings, job, error=error)
+                    content = settings_view(backend.get_settings(), csrf, allow_settings, job, error=error, allow_delivery=allow_actions)
+                    if path == "/admin" and (radar_enabled or newsletter is not None):
+                        from dashboard_assets.admin import routines_status
+
+                        radar_status = backend.radar(7, "") if radar_enabled else None
+                        content += routines_status(backend.get_settings()["config"], radar_status, newsletter)
+                    if allow_settings and credential_socket:
+                        from dashboard_assets.admin import credential_controls
+
+                        content += credential_controls(csrf, params.get("credential") == "updated")
                     if allow_preview:
                         from dashboard_assets.views import action_form
                         content += '<section class="card"><h2>Prévia do digest</h2><p>Gera uma edição para leitura sem enviar mensagens.</p>' + action_form("preview", csrf, "Gerar prévia") + '</section>'

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from radar_collect import RadarBusyError, RadarStore, collect
 from radar_analysis import analyze
 from dashboard_radar_changes import append_version
+from runtime_config import radar_collection_due
 
 BRASILIA = ZoneInfo("America/Sao_Paulo")
 WINDOW_SECONDS = 90 * 86400
@@ -39,19 +40,19 @@ def read_json(path, fallback):
         return fallback
 
 
-def llm_callback(state, day):
+def llm_callback(state, day, maximum=MAX_LLM_CALLS):
     """No máximo um lote diário, com orçamento explícito de chamadas."""
     budget_path = state / "llm-budget.json"
-    if read_json(budget_path, {}).get("day") == day or not os.environ.get("GEMINI_API_KEY"):
+    if not maximum or read_json(budget_path, {}).get("day") == day or not os.environ.get("GEMINI_API_KEY"):
         return None
-    left = MAX_LLM_CALLS
+    left = maximum
 
     def generate(prompt, schema):
         nonlocal left
         if not left:
             raise RuntimeError("Orçamento diário do Radar esgotado.")
         left -= 1
-        atomic_json(budget_path, {"day": day, "calls": MAX_LLM_CALLS - left})
+        atomic_json(budget_path, {"day": day, "calls": maximum - left})
         from llm import call_llm_json
 
         return call_llm_json(
@@ -61,7 +62,7 @@ def llm_callback(state, day):
     return generate
 
 
-def publish_report(store, state, out, now):
+def publish_report(store, state, out, now, *, daily_calls=MAX_LLM_CALLS):
     previous = read_json(out, {})
     reviews = read_json(state / "reviews.json", [])
     by_id = {review["signal_id"]: review for review in reviews}
@@ -69,7 +70,7 @@ def publish_report(store, state, out, now):
         if signal["id"] in by_id:
             signal["review"] = by_id[signal["id"]]
     today = datetime.fromtimestamp(now, BRASILIA)
-    generate = llm_callback(state, today.date().isoformat()) if today.hour >= 10 else None
+    generate = llm_callback(state, today.date().isoformat(), daily_calls) if today.hour >= 10 else None
     collected = collect(store, now=now)
     history = store.history(now - WINDOW_SECONDS, now)
     report = analyze(history, now=now, generate=generate, previous=previous)
@@ -114,15 +115,20 @@ def main():
     review.add_argument("--source", type=int, action="append", required=True)
     args = parser.parse_args()
     now = int(time.time())
+    policy_path = os.environ.get("HN_RADAR_POLICY_PATH")
+    policy = read_json(Path(policy_path), {}) if policy_path else {}
     local = datetime.fromtimestamp(now, BRASILIA)
-    if args.action == "collect" and 7 <= local.hour < 10:
-        print("Coleta adiada durante a janela reservada ao digest.")
-        return
+    if args.action == "collect":
+        if policy_path and not radar_collection_due(policy, local):
+            return
+        if not policy_path and 7 <= local.hour < 10:
+            return
     try:
         store = RadarStore(args.state / "radar.db")
         with store.lock():
             if args.action == "collect":
-                publish_report(store, args.state, args.output, now)
+                publish_report(store, args.state, args.output, now,
+                               daily_calls=policy.get("radar_daily_calls", MAX_LLM_CALLS))
             else:
                 record_review(args.state, args.output, args, now)
     except RadarBusyError:

@@ -1,19 +1,17 @@
 """Bot Telegram com polling — responde /menu e callbacks de configuração."""
 
-import os
 import time
 
 from dotenv import load_dotenv
 from requests.exceptions import HTTPError
 
+from credential_store import effective_environment
 import telegram
 
 
 def run_polling():
     load_dotenv(override=False)
-    token = os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
-    if not token:
-        raise SystemExit('❌ TELEGRAM_BOT_TOKEN não configurado no ambiente ou no .env')
+    token = None
 
     # O menu importa módulos que leem os caminhos de dados na inicialização.
     import telegram_menu
@@ -23,6 +21,12 @@ def run_polling():
 
     while True:
         try:
+            configured_token = effective_environment().get('TELEGRAM_BOT_TOKEN', '').strip()
+            if not configured_token:
+                time.sleep(5)
+                continue
+            if configured_token != token:
+                token, offset = configured_token, None
             try:
                 telegram_menu.notify_finished_jobs(token)
             except Exception as err:

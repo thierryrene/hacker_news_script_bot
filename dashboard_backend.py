@@ -166,6 +166,7 @@ class DashboardBackend:
                 for row in store.list_deliveries(edition['id'])
             ]
             edition['run'] = store.get_run(edition['run_id'])
+            edition['current_destinations'] = (store.worker_state() or {}).get('destinations', {})
         return edition
 
     def list_jobs(self, limit=20):
@@ -197,7 +198,7 @@ class DashboardBackend:
         }
 
     def submit(self, action, actor, args):
-        if not (self.allow_settings if action in ("settings", "restore") else self.allow_preview if action == "preview" else self.allow_actions):
+        if not (self.allow_settings if action in ("settings", "restore", "connection-check") else self.allow_preview if action == "preview" else self.allow_actions):
             raise PermissionError('O painel está em modo de leitura.')
         request_id = str(args.get('request_id', ''))
         if request_id and not re.fullmatch(r'[A-Za-z0-9_-]{8,80}', request_id):
@@ -214,11 +215,28 @@ class DashboardBackend:
             sanitized['edition_id'] = edition_id
             if action == 'publish' and not edition['status'].startswith('draft'):
                 raise ValueError('Esta edição já foi publicada ou enviada para publicação.')
+            if action == 'publish' and 'fingerprint' in args:
+                observed = edition['current_destinations']
+                if not observed.get('channels') or args['fingerprint'] != observed.get('fingerprint'):
+                    raise ValueError('Os destinos mudaram. Abra a edição novamente.')
+                sanitized['fingerprint'] = args['fingerprint']
             if action == 'retry':
                 channel = args.get('channel')
                 if channel not in CHANNELS:
                     raise ValueError('Canal inválido.')
                 sanitized['channel'] = channel
+        elif action in ('connection-check', 'test-delivery'):
+            target = args.get('target')
+            allowed = set(CHANNELS) if action == 'test-delivery' else {*CHANNELS, 'llm'}
+            if target not in allowed:
+                raise ValueError('Integração inválida.')
+            sanitized['target'] = target
+            if action == 'test-delivery':
+                observed = self.get_settings()['destinations']
+                fingerprint = args.get('fingerprint')
+                if target not in observed.get('channels', {}) or fingerprint != observed.get('fingerprint'):
+                    raise ValueError('Confira os destinos novamente.')
+                sanitized['fingerprint'] = fingerprint
         elif action == 'restore':
             return request_change(Store(self.path), {}, actor=actor, origin='dashboard',
                                   expected_revision=args['expected_revision'], request_id=request_id,

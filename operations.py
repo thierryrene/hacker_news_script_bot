@@ -318,6 +318,11 @@ class Store:
         with self._connection(write=True) as conn:
             conn.execute('UPDATE editions SET status = ? WHERE id = ?', (status, id))
 
+    def record_edition_destinations(self, edition_id, destinations):
+        with self._connection(write=True) as conn:
+            conn.execute("UPDATE editions SET content = json_set(content, '$.delivery_destinations', json(?)) WHERE id = ?",
+                         (_encode(destinations), edition_id))
+
     def newest_accepted_edition(self):
         return _row(self._one(
             """SELECT e.* FROM editions e WHERE EXISTS (

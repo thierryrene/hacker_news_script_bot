@@ -1,5 +1,6 @@
 """Geração de uma edição editorial, independente de publicação."""
 
+import json
 import re
 import time
 import unicodedata
@@ -7,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qsl
 
 import cache
+import editorial_config
 import hn_summary as hn
 from hn_summary import SourceUnavailable as SourceUnavailable
 from llm import LLMConfigurationError
@@ -111,9 +113,11 @@ def _scrape(post):
         post['fetchedText'], post['fetchedWords'] = hn.fetch_link_content(url)
 
 
-def _load_comments(post):
+def _load_comments(post, editorial):
     try:
-        return hn.fetch_top_comments(post.get('kids'))
+        if editorial['comment_limit'] == 5 and editorial['comment_chars'] == 400:
+            return hn.fetch_top_comments(post.get('kids'))
+        return hn.fetch_top_comments(post.get('kids'), limit=editorial['comment_limit'], chars=editorial['comment_chars'])
     except SourceUnavailable:
         return None
 
@@ -140,6 +144,14 @@ def generate(config, previous_ids, use_cache=True):
     counts = {'post_hits': 0, 'post_misses': 0, 'comment_hits': 0, 'comment_misses': 0}
     provider = {'provider': config['llm_provider'], 'model': config['llm_model']}
 
+    editorial = {**editorial_config.host_defaults(), **config}
+    ttl = editorial['cache_ttl_days']
+    signature = cache.get_hash(json.dumps([provider, editorial['prompt_comment'],
+                                          editorial['comment_limit'], editorial['comment_chars']]))
+    def instructions(name):
+        value = editorial[name]
+        return {} if value == editorial_config.DEFAULTS[name] else {'instructions': value}
+
     def mark(stage):
         nonlocal stage_started
         now = time.monotonic()
@@ -159,7 +171,8 @@ def generate(config, previous_ids, use_cache=True):
     mark('source')
     previous_ids = set(previous_ids)
     post_ids = [post['id'] for post in raw_posts]
-    content = {'intro': '', 'novelty': hn.compute_novelty(post_ids, previous_ids), 'items': [], 'post_ids': post_ids}
+    content = {'intro': '', 'novelty': hn.compute_novelty(post_ids, previous_ids), 'items': [], 'post_ids': post_ids,
+               'presentation': {name: editorial[name] for name in editorial_config.PRESENTATION}}
     if not raw_posts:
         return result(content)
 
@@ -167,7 +180,7 @@ def generate(config, previous_ids, use_cache=True):
     for raw in raw_posts:
         post = _editorial_post(raw)
         post['kids'] = raw.get('kids')
-        post['text'] = raw['text'][:1500] if isinstance(raw.get('text'), str) else ''
+        post['text'] = raw['text'][:editorial['excerpt_chars']] if isinstance(raw.get('text'), str) else ''
         posts.append(post)
     if use_cache:
         cache.init_db()
@@ -176,7 +189,10 @@ def generate(config, previous_ids, use_cache=True):
     missing_comments = []
     for post in posts:
         post_id = post['id']
-        cached = cache.get_comment_summary(post_id, post.get('descendants')) if use_cache else None
+        if not editorial['comment_limit']:
+            continue
+        cached = cache.get_comment_summary(post_id, post.get('descendants'), ttl=ttl, signature=signature,
+                                           growth_threshold=editorial['comment_refresh_growth']) if use_cache else None
         comment = _comment_summary(cached) if isinstance(cached, dict) else None
         if comment:
             comments[post_id] = comment
@@ -187,7 +203,7 @@ def generate(config, previous_ids, use_cache=True):
 
     with ThreadPoolExecutor(max_workers=10) as executor:
         scraped = executor.map(_scrape, posts)
-        raw_comments = executor.map(_load_comments, missing_comments)
+        raw_comments = executor.map(lambda post: _load_comments(post, editorial), missing_comments)
         list(scraped)
         loaded_comments = list(raw_comments)
     mark('downloads')
@@ -204,10 +220,13 @@ def generate(config, previous_ids, use_cache=True):
     missing_posts = []
     for post in posts:
         post_id = post['id']
-        hashed = cache.get_hash(post.get('fetchedText') or post['title'])
+        if post.get('fetchedText'):
+            post['fetchedText'] = post['fetchedText'][:editorial['excerpt_chars']]
+        hashed = cache.get_hash(json.dumps([provider, editorial['prompt_post'], post['title'],
+                                           post.get('fetchedText') or post['text']]))
         post['text_hash'] = hashed
         try:
-            cached = cache.get_post_summary(post_id, hashed) if use_cache else None
+            cached = cache.get_post_summary(post_id, hashed, ttl=ttl) if use_cache else None
         except ValueError:
             cached = None
         summary = _post_summary(cached) if isinstance(cached, dict) else None
@@ -221,27 +240,28 @@ def generate(config, previous_ids, use_cache=True):
     if missing_posts:
         warning = 'post_summaries_incomplete'
         attempt_warnings = []
-        response = _predict(lambda: hn.summarize_posts(missing_posts, **provider), attempt_warnings, warning)
+        response = _predict(lambda: hn.summarize_posts(missing_posts, **provider, **instructions('prompt_post')), attempt_warnings, warning)
         summaries.update(_validated_rows(response, missing_posts, _post_summary, attempt_warnings, warning))
         retry_posts = [post for post in missing_posts if post['id'] not in summaries]
         if retry_posts:
             attempt_warnings.clear()
-            response = _predict(lambda: hn.summarize_posts(retry_posts, **provider), attempt_warnings, warning)
+            response = _predict(lambda: hn.summarize_posts(retry_posts, **provider, **instructions('prompt_post')), attempt_warnings, warning)
             summaries.update(_validated_rows(response, retry_posts, _post_summary, attempt_warnings, warning))
         if attempt_warnings:
             warnings.append(warning)
     if comment_batch:
         warning = 'comment_summaries_incomplete'
-        response = _predict(lambda: hn.summarize_comments(comment_batch, **provider), warnings, warning)
+        response = _predict(lambda: hn.summarize_comments(comment_batch, **provider, **instructions('prompt_comment')), warnings, warning)
         comments.update(_validated_rows(response, comment_batch, _comment_summary, warnings, warning))
     mark('summaries')
 
     final_summaries = [summaries.get(post_id, dict(POST_FALLBACK, tags=[])) for post_id in post_ids]
-    response = _predict(lambda: hn.summarize_daily_intro(posts, final_summaries, **provider), warnings, 'intro_unavailable')
+    response = _predict(lambda: hn.summarize_daily_intro(posts, final_summaries, **provider, **instructions('prompt_intro')),
+                        warnings, 'intro_unavailable') if editorial['show_intro'] else None
     headline = response.get('headline') if isinstance(response, dict) else None
     if _nonempty(headline, 600):
         content['intro'] = headline.strip()
-    elif 'intro_unavailable' not in warnings:
+    elif editorial['show_intro'] and 'intro_unavailable' not in warnings:
         warnings.append('intro_unavailable')
     mark('intro')
 
@@ -254,7 +274,7 @@ def generate(config, previous_ids, use_cache=True):
             post_id = post['id']
             if post_id in comments:
                 comment = comments[post_id]
-                cache.save_comment_summary(post_id, comment['summary'], post.get('descendants'), comment['tone'])
+                cache.save_comment_summary(post_id, comment['summary'], post.get('descendants'), comment['tone'], signature=signature)
     mark('cache_write')
 
     content['items'] = [

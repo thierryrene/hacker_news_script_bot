@@ -1,11 +1,12 @@
 """Envio para WhatsApp via Evolution API, com conversão HTML->Markdown."""
 
-import os
 import re
 import time
 from html import unescape
 
 import requests
+
+from credential_store import effective_environment
 
 
 def html_to_whatsapp(text, *, shorten=True, budget_seconds=6):
@@ -78,11 +79,12 @@ def check_connection(base, key, instance):
         raise EvolutionError('WhatsApp desconectado: reconecte a instância na Evolution API.')
 
 
-def send_message(text, *, formatted=False, check=True):
-    url_base = os.environ.get('EVOLUTION_API_URL')
-    api_key = os.environ.get('EVOLUTION_API_KEY')
-    instance = os.environ.get('EVOLUTION_API_INSTANCE')
-    number = os.environ.get('WHATSAPP_NUMBER')  # Pode ser número ou JID de grupo
+def send_message(text, *, formatted=False, check=True, recipient=None):
+    env = effective_environment()
+    url_base = env.get('EVOLUTION_API_URL')
+    api_key = env.get('EVOLUTION_API_KEY')
+    instance = env.get('EVOLUTION_API_INSTANCE')
+    number = recipient or env.get('WHATSAPP_NUMBER')  # Pode ser número ou JID de grupo
 
     if not (url_base and api_key and instance and number):
         print('⚠️ Evolution API não configurada corretamente no .env. Ignorando envio WhatsApp.')

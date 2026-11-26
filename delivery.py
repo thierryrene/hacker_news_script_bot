@@ -5,13 +5,13 @@ import hmac
 from html import escape
 from html.parser import HTMLParser
 import json
-import os
 
 import requests
 
+from credential_store import effective_environment
 import evolution
 import telegram
-from runtime_config import CHANNELS, connection_flags, delivery_enabled
+from runtime_config import CHANNELS, connection_flags, delivery_destination, delivery_enabled
 
 CHANNEL_LABEL = {'telegram': 'Telegram', 'whatsapp': 'WhatsApp'}
 TELEGRAM_LIMIT = 3900
@@ -19,14 +19,14 @@ TELEGRAM_LIMIT = 3900
 
 def destinations(config, environ=None):
     """Public host projection. Tokens key the recipient hashes and stay on the host."""
-    env = os.environ if environ is None else environ
-    flags = connection_flags(env)
+    env = effective_environment() if environ is None else environ
+    flags = connection_flags(env, config=config)
     channels = {}
     digests = {}
-    for channel, variables in CHANNELS.items():
+    for channel in CHANNELS:
         if not delivery_enabled(channel, config) or not flags[channel]:
             continue
-        recipient = env[variables[-1]].strip()
+        recipient = delivery_destination(channel, config, env)
         # For a group JID, the suffix after @ describes the domain instead of the recipient.
         account = recipient.split('@', 1)[0] or recipient.lstrip('@')
         visible = account[-4:] if len(account) > 4 else ''
@@ -79,7 +79,7 @@ def render_telegram(full_message):
 def render_edition(content, *, shorten=False):
     from hn_summary import POST_SEPARATOR, build_grouped_message
 
-    html = build_grouped_message(content['intro'], content['novelty'], content['items'])
+    html = build_grouped_message(content['intro'], content['novelty'], content['items'], content.get('presentation'))
     return {
         'telegram': render_telegram(html),
         'whatsapp': [evolution.html_to_whatsapp(html.replace(POST_SEPARATOR, '').strip(), shorten=shorten)],
@@ -87,19 +87,50 @@ def render_edition(content, *, shorten=False):
 
 
 def _whatsapp_connection():
+    env = effective_environment()
     evolution.check_connection(
-        os.environ['EVOLUTION_API_URL'], os.environ['EVOLUTION_API_KEY'], os.environ['EVOLUTION_API_INSTANCE'],
+        env['EVOLUTION_API_URL'], env['EVOLUTION_API_KEY'], env['EVOLUTION_API_INSTANCE'],
     )
 
 
-def _send(channel, payload):
+def _send(channel, payload, *, recipient=None):
+    env = effective_environment()
     if channel == 'telegram':
         response = telegram.send_message(
-            os.environ['TELEGRAM_BOT_TOKEN'], os.environ['TELEGRAM_CHAT_ID'], payload, safe_send=True,
+            env['TELEGRAM_BOT_TOKEN'], recipient or env['TELEGRAM_CHAT_ID'], payload, safe_send=True,
         )
         return (response.get('result') or {}).get('message_id')
-    response = evolution.send_message(payload, formatted=True, check=False)
+    response = evolution.send_message(payload, formatted=True, check=False, recipient=recipient)
     return ((response or {}).get('key') or {}).get('id')
+
+
+def test_integration(target, config, *, send=False):
+    if send and target not in CHANNELS:
+        raise ValueError('Selecione um canal de entrega.')
+    provider = config['llm_provider']
+    if not connection_flags(config=config).get(provider if target == 'llm' else target):
+        raise ValueError('Integração sem credencial ou destino configurado.')
+    try:
+        if target == 'whatsapp':
+            _whatsapp_connection()
+        elif target == 'telegram' and not send:
+            telegram._api(effective_environment()['TELEGRAM_BOT_TOKEN'], 'getChat',
+                          {'chat_id': delivery_destination(target, config)})
+        elif target == 'llm':
+            from llm import call_llm_json
+
+            result = call_llm_json('Retorne {"ok": true}.', {
+                'type': 'object', 'properties': {'ok': {'type': 'boolean'}}, 'required': ['ok'],
+            }, retries=1, provider=provider, model=config['llm_model'])
+            if not isinstance(result, dict) or result.get('ok') is not True:
+                raise ValueError('Resposta de verificação inválida.')
+        if send:
+            if not delivery_enabled(target, config):
+                raise ValueError('Canal desabilitado.')
+            _send(target, 'HN FastDigest · Mensagem de teste administrativo.',
+                  recipient=delivery_destination(target, config))
+    except Exception:
+        raise ValueError('Sem confirmação da integração. Confira a credencial, o destino e o provedor.') from None
 
 
 def _error_status(channel, error):
@@ -113,7 +144,7 @@ def _error_status(channel, error):
 
 def send_edition(store, edition, config, *, retry_channel=None):
     edition_id = edition['id']
-    configured = connection_flags()
+    configured = connection_flags(config=config)
     rows = store.list_deliveries(edition_id)
     if retry_channel:
         selected = [retry_channel]
@@ -151,7 +182,9 @@ def send_edition(store, edition, config, *, retry_channel=None):
             part = row['part']
             store.set_delivery(edition_id, channel, part, 'sending')
             try:
-                remote_id = _send(channel, row['payload'])
+                recipient = config.get(channel + '_destination')
+                remote_id = (_send(channel, row['payload'], recipient=recipient) if recipient
+                             else _send(channel, row['payload']))
             except (evolution.EvolutionError, requests.RequestException, RuntimeError, ValueError, AttributeError) as error:
                 status, reason = _error_status(channel, error)
                 store.set_delivery(edition_id, channel, part, status, error=reason)

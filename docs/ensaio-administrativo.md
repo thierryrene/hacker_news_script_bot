@@ -40,3 +40,26 @@ Foram gerados quatro bancos de ensaio na árvore E0, com configuração SQLite p
 3. Para o corte de agenda, suspender o timer existente e aguardar o término da unidade e dos jobs ativos. Preservar os mesmos nomes de timer e serviço. Instalar juntos o novo timer periódico e o serviço que reserva ocorrências no host. Ativar em minuto posterior ao horário já entregue e conferir o ledger. Manter exatamente um timer efetivo. O worker processa a reserva sob a trava do digest. Se o primeiro tick ocorrer fora do minuto da ocorrência, ele registra a omissão. Ticks seguintes recuperam até 60 minutos de atraso. O worker confere a validade de novo ao retirar da fila.
 4. A pausa ou uma alteração de agenda invalida a reserva ainda pendente. Retomar só considera horários futuros. A data civil e o instante UTC identificam a reserva. Uma mudança de fuso não abre segunda reserva para uma data já enfileirada. Em transições de horário de verão a hora inexistente é omitida e a hora repetida usa a primeira ocorrência. O painel consulta o instante observado pelo host. Conferir uma prévia antes de habilitar publicação ou reenvio.
 5. Para recuar, suspender os produtores e o timer. Concluir a conciliação de partes incertas e identificar jobs que o consumidor antigo desconhece. Manter as tabelas de edições, entregas, tentativas, ocorrências e auditoria. Só religar o timer antigo após passar a última ocorrência já entregue e verificar seu próximo disparo, inclusive o catch-up do Persistent=true. Um rollback de código sobre a base corrente preserva as deduplicações. Restaurar backup anterior a uma entrega real exige conciliação externa antes da retomada.
+
+### Conexões, credenciais e Radar
+
+A fila exibe o resultado de verificações de conexão. O painel habilitado para entregas
+também pode solicitar uma mensagem identificada de teste ao destino escolhido.
+O worker compara o destino confirmado com a observação atual antes do envio.
+
+Para disponibilizar rotação, instale as unidades `hacker-news-credentials.socket`
+e `hacker-news-credentials@.service` e ative o socket. Inclua o volume de
+`deploy/coolify/compose.credentials.yaml` no serviço e defina
+`HN_CREDENTIAL_SOCKET=/run/hacker-news-admin/credentials.sock` no arquivo de acesso do Coolify.
+O socket deve pertencer ao UID do painel (994 neste host). A credencial nova tem
+precedência sobre o ambiente do host. O arquivo privado fica em
+`/var/lib/hacker-news/credentials.json` e deve integrar o backup protegido.
+O worker e o bot carregam o valor atualizado em uso. Use a verificação de conexão
+após substituir uma chave. O journal do serviço registra o nome da credencial e o
+autor. O serviço adia a substituição se a trava do digest estiver ocupada.
+
+Instale juntos o timer, o serviço do Radar e o worker com
+`HN_RADAR_POLICY_PATH`. O worker publica a agenda e a política em
+`/var/lib/hacker-news-ops/radar-policy.json`, com leitura pelo grupo operacional.
+A opção de pausa e o orçamento afetam a próxima coleta. A avaliação semanal
+mantém sua unidade e a Newsletter mantém a agenda de cada série no Estúdio.

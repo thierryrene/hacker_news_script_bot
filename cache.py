@@ -80,11 +80,11 @@ def get_hash(text):
     return hashlib.md5((text or '').encode('utf-8')).hexdigest()
 
 
-def get_post_summary(post_id, text_hash):
+def get_post_summary(post_id, text_hash, *, ttl=None):
     conn = _connect()
     conn.row_factory = sqlite3.Row
     cur = conn.cursor()
-    ttl = _ttl_days()
+    ttl = _ttl_days() if ttl is None else ttl
     if ttl > 0:
         cur.execute(
             "SELECT emoji, tldr, por_que_importa, tags FROM post_summaries "
@@ -131,27 +131,27 @@ def save_post_summary(post_id, title, url, text_hash, summary_obj):
     conn.close()
 
 
-def get_comment_summary(post_id, current_descendants):
+def get_comment_summary(post_id, current_descendants, *, ttl=None, growth_threshold=None, signature=None):
     """Reusa o resumo de comentários cacheado, a menos que a discussão tenha
     crescido materialmente (medido por `descendants`) ou o TTL tenha expirado."""
     conn = _connect()
     conn.row_factory = sqlite3.Row
     cur = conn.cursor()
-    ttl = _ttl_days()
+    ttl = _ttl_days() if ttl is None else ttl
     if ttl > 0:
         cur.execute(
-            "SELECT summary, tone, descendants FROM comment_summaries "
+            "SELECT summary, tone, descendants, raw_comments_hash FROM comment_summaries "
             "WHERE post_id = ? AND created_at > datetime('now', ?)",
             (post_id, f'-{ttl} days'),
         )
     else:
         cur.execute(
-            'SELECT summary, tone, descendants FROM comment_summaries WHERE post_id = ?',
+            'SELECT summary, tone, descendants, raw_comments_hash FROM comment_summaries WHERE post_id = ?',
             (post_id,),
         )
     row = cur.fetchone()
     conn.close()
-    if not row:
+    if not row or row['raw_comments_hash'] != signature:
         return None
 
     cached_descendants = row['descendants']
@@ -160,7 +160,7 @@ def get_comment_summary(post_id, current_descendants):
 
     current = current_descendants or 0
     growth = (current - cached_descendants) / max(cached_descendants, 1)
-    if growth >= _comment_growth_threshold():
+    if growth >= (_comment_growth_threshold() if growth_threshold is None else growth_threshold):
         return None
     return {
         'summary': row['summary'] or '',
@@ -168,14 +168,14 @@ def get_comment_summary(post_id, current_descendants):
     }
 
 
-def save_comment_summary(post_id, summary, descendants, tone='neutro'):
+def save_comment_summary(post_id, summary, descendants, tone='neutro', *, signature=None):
     conn = _connect()
     cur = conn.cursor()
     cur.execute(
         '''INSERT OR REPLACE INTO comment_summaries
            (post_id, raw_comments_hash, summary, tone, descendants, created_at)
-           VALUES (?, NULL, ?, ?, ?, datetime('now'))''',
-        (post_id, summary or '', tone or 'neutro', descendants),
+           VALUES (?, ?, ?, ?, ?, datetime('now'))''',
+        (post_id, signature, summary or '', tone or 'neutro', descendants),
     )
     conn.commit()
     conn.close()

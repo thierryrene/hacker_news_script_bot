@@ -8,6 +8,7 @@ User=hacker-news
 Group=hacker-news-ops
 WorkingDirectory=/opt/hacker-news
 EnvironmentFile=/etc/hacker-news/digest.env
+Environment=HN_CREDENTIAL_FILE=/var/lib/hacker-news/credentials.json
 Environment=HN_DATA_DIR=/var/lib/hacker-news
 Environment=HN_OPERATIONS_DB=/var/lib/hacker-news-ops/operations.db
 Environment=PYTHONDONTWRITEBYTECODE=1

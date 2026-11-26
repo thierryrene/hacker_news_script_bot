@@ -1,12 +1,12 @@
 """Geração JSON estruturada via múltiplos provedores de LLM."""
 
 import json
-import os
 import re
 import time
 
 import requests
 
+from credential_store import effective_environment
 import settings as app_settings
 
 
@@ -151,7 +151,7 @@ _GENERATORS = {
 
 
 def _api_key(name):
-    key = os.environ.get(name, '').strip()
+    key = effective_environment().get(name, '').strip()
     if not key:
         raise LLMConfigurationError(f'Variável {name} não configurada.')
     return key

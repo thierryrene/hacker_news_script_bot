@@ -310,15 +310,15 @@ def _try_fetch_hn_item(item_id):
         return None, True
 
 
-def fetch_top_comments(kids):
+def fetch_top_comments(kids, *, limit=5, chars=400):
     if not kids or not isinstance(kids, list):
         return ''
-    first_kids = [kid for kid in kids[:5] if type(kid) is int and kid > 0]
+    first_kids = [kid for kid in kids[:limit] if type(kid) is int and kid > 0]
     parts = []
     for kid in first_kids:
         comment = _fetch_hn_item(kid)
         if comment and isinstance(comment.get('text'), str) and not (comment.get('deleted') or comment.get('dead')):
-            parts.append(re.sub(r'<[^>]*>?', ' ', comment['text'][:2400])[:400])
+            parts.append(re.sub(r'<[^>]*>?', ' ', comment['text'][:2400])[:chars])
     return ' | '.join(parts)
 
 
@@ -359,9 +359,9 @@ def _editorial_prompt(instructions, rows):
     )
 
 
-def summarize_comments(posts_with_comments, *, provider=None, model=None):
+def summarize_comments(posts_with_comments, *, provider=None, model=None, instructions=None):
     prompt = _editorial_prompt(
-        'Para cada post, resuma a voz da comunidade em português em 1-2 frases sem HTML '
+        instructions or 'Para cada post, resuma a voz da comunidade em português em 1-2 frases sem HTML '
         'e classifique o tom. Devolva um item para cada post com o mesmo ID.',
         [{'id': post['id'], 'title': post['title'], 'comments': post['rawComments']}
          for post in posts_with_comments],
@@ -369,9 +369,9 @@ def summarize_comments(posts_with_comments, *, provider=None, model=None):
     return call_llm_json(prompt, COMMENT_SCHEMA, provider=provider, model=model)
 
 
-def summarize_posts(posts, *, provider=None, model=None):
+def summarize_posts(posts, *, provider=None, model=None, instructions=None):
     prompt = _editorial_prompt(
-        'Para cada notícia, gere um único emoji, TL;DR em português e 1-3 tags curtas. '
+        instructions or 'Para cada notícia, gere um único emoji, TL;DR em português e 1-3 tags curtas. '
         'Devolva um item para cada post com o mesmo ID.',
         [{'id': post['id'], 'title': post['title'],
           'content': post.get('fetchedText') or post.get('text') or ''}
@@ -380,9 +380,9 @@ def summarize_posts(posts, *, provider=None, model=None):
     return call_llm_json(prompt, POST_SCHEMA, provider=provider, model=model)
 
 
-def summarize_daily_intro(posts, summaries, *, provider=None, model=None):
+def summarize_daily_intro(posts, summaries, *, provider=None, model=None, instructions=None):
     prompt = _editorial_prompt(
-        'Escreva a abertura de um digest diário do Hacker News em português em 1-2 frases '
+        instructions or 'Escreva a abertura de um digest diário do Hacker News em português em 1-2 frases '
         'sobre os temas dominantes e destaques do dia. Seja direto e informativo, sem hashtags.',
         [{'title': post['title'], 'score': post['score'], 'tags': summary.get('tags', [])}
          for post, summary in zip(posts, summaries)],
@@ -437,11 +437,15 @@ def format_post_block(post, rank, summary, comment_obj, is_new):
     return block
 
 
-def build_grouped_message(intro, novelty, digest_items):
-    header = '<b>📰 HACKER NEWS - TOP STORIES 🚀</b>\n━━━━━━━━━━━━━━━━━━━━━━━━━\n\n'
-    if intro:
+def build_grouped_message(intro, novelty, digest_items, presentation=None):
+    from editorial_config import DEFAULTS
+
+    options = {**DEFAULTS, **(presentation or {})}
+    title = escape(options['header_template'].format(count=len(digest_items)))
+    header = f'<b>{title}</b>\n━━━━━━━━━━━━━━━━━━━━━━━━━\n\n'
+    if intro and options['show_intro']:
         header += f'<i>{escape(intro)}</i>\n\n'
-    if novelty and (novelty['new'] or novelty['returning']):
+    if options['show_novelty'] and novelty and (novelty['new'] or novelty['returning']):
         header += f"🆕 {novelty['new']} novos · 🔄 {novelty['returning']} ainda no top\n\n"
 
     groups = {}
@@ -452,7 +456,9 @@ def build_grouped_message(intro, novelty, digest_items):
     parts = [header]
     for tag, items in sort_tag_sections(groups):
         section_emoji = tag_section_emoji(tag)
-        parts.append(f'<b>{section_emoji} {escape(tag)}</b>\n')
+        if options['show_sections']:
+            section = options['section_template'].format(emoji=section_emoji, tag=tag)
+            parts.append(f'<b>{escape(section)}</b>\n')
         for item in sorted(items, key=lambda x: x['post']['score'], reverse=True):
             parts.append(format_post_block(
                 item['post'],

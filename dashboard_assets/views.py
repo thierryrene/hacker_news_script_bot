@@ -1,5 +1,6 @@
 """Renderização HTML do painel. Todo valor dinâmico é escapado."""
 
+import json
 import re
 import secrets
 from datetime import datetime
@@ -30,7 +31,8 @@ STATUS_TONES = {
 STATUS_EMOJIS = {"good": SUCCESS, "warn": WARNING, "bad": ERROR, "pending": WAITING, "draft": DRAFT}
 ACTIONS = {"preview": "Gerar prévia", "publish": "Publicar edição",
            "retry": "Repetir entrega", "settings": "Salvar configuração",
-           "telegram_digest": "Enviar resumo pelo Telegram"}
+           "telegram_digest": "Enviar resumo pelo Telegram", "connection-check": "Verificar integração",
+           "test-delivery": "Enviar teste de integração"}
 DRAFT_STATUSES = ("draft", "draft_degraded")
 ORIGINS = {"cli": "Linha de comando", "timer": "Agendamento", "dashboard": "Painel",
            "worker": "Fila do painel", "bot": "Bot", "scheduled": "Agendamento",
@@ -327,8 +329,13 @@ def detail_view(edition, token, allow_actions):
     preview_info = (f'<p>Revisão da edição · {number(revision)} · Canais previstos · '
                     f'{e(planned or "Sem registro")}</p>')
     actions = []
-    if allow_actions and edition.get("status") in DRAFT_STATUSES:
-        actions.append(action_form("publish", token, ACTIONS["publish"], edition_id=edition["id"]))
+    observed = edition.get("current_destinations") or {}
+    current_channels = observed.get("channels") or {}
+    fingerprint = observed.get("fingerprint", "")
+    if allow_actions and edition.get("status") in DRAFT_STATUSES and current_channels:
+        recipients = ", ".join(f"{CHANNELS[key]} {value}" for key, value in current_channels.items() if key in CHANNELS)
+        actions.append(action_form("publish", token, f"Publicar em {recipients}", edition_id=edition["id"],
+                                   fingerprint=fingerprint))
     deliveries = []
     for channel, label in CHANNELS.items():
         parts = [entry for entry in edition.get("deliveries") or [] if entry.get("channel") == channel]
@@ -458,8 +465,8 @@ def _settings_feedback(job):
             'Confira os valores ativos antes de salvar novamente.</p>')
 
 
-def settings_view(data, token, allow_actions, job=None, *, form=None, error=None):
-    from dashboard_assets.admin import admin_status, schedule_controls
+def settings_view(data, token, allow_actions, job=None, *, form=None, error=None, allow_delivery=False):
+    from dashboard_assets.admin import admin_status, editorial_controls, radar_controls, schedule_controls
     active, providers = data["config"], data["providers"]
     pending = bool(job and job.get("status") in SETTINGS_PENDING)
     config = active
@@ -467,6 +474,10 @@ def settings_view(data, token, allow_actions, job=None, *, form=None, error=None
         config = {**config, **job["config"]}
     selected = f'{config.get("llm_provider", "")}|{config.get("llm_model", "")}'
     if form is not None:
+        from editorial_config import DEFAULTS as editorial_defaults
+        if "prompt_intro" in form:
+            config = {**config, **{name: form.get(name) == "on" if type(default) is bool else form.get(name, "")
+                                  for name, default in editorial_defaults.items()}}
         selected = form.get("model", "")
         config = {**config, **{name: form[name] for name in ("min_score", "max_posts", "schedule_time",
                                                            "schedule_days", "schedule_timezone") if name in form}}
@@ -490,6 +501,8 @@ def settings_view(data, token, allow_actions, job=None, *, form=None, error=None
         options.append(f'<optgroup label="{e(provider["label"])}">{"".join(models)}</optgroup>')
     if not selected_available:
         options.insert(0, '<option value="" selected disabled>Selecione um modelo disponível</option>')
+    extras = e(form.get("extra_models", "") if form and "extra_models" in form
+               else json.dumps(config.get("extra_models", {}), ensure_ascii=False))
     model_label = "Modelo Gemini" if list(providers) == ["gemini"] else "Provedor e modelo"
     channels = "".join(
         f'<label class="checkbox"><input type="checkbox" name="{key}_enabled"'
@@ -497,6 +510,23 @@ def settings_view(data, token, allow_actions, job=None, *, form=None, error=None
         for key, label in CHANNELS.items()
     )
     destinations = (data.get("destinations") or {}).get("channels") or {}
+    destination_inputs = "".join(
+        f'<label>Destino {label}<input name="{key}_destination" maxlength="80" '
+        f'value="{e(form.get(key + "_destination", "") if form else config.get(key + "_destination", ""))}" '
+        'placeholder="Usar destino do servidor"></label>' for key, label in CHANNELS.items())
+    admin_ids = config.get("telegram_admin_ids")
+    admin_value = form.get("telegram_admin_ids", "") if form else (
+        "ambiente" if admin_ids is None else ", ".join(admin_ids))
+
+    tests = ""
+    if allow_actions:
+        tests = "".join(action_form("connection-check", token, f"Verificar {label}", target=key)
+                        for key, label in (("llm", "modelo ativo"), *CHANNELS.items()))
+    if allow_delivery and data.get("destinations", {}).get("fingerprint"):
+        fingerprint = data["destinations"]["fingerprint"]
+        tests += "".join(action_form("test-delivery", token, f"Enviar teste a {label} {destinations[key]}",
+                                     target=key, fingerprint=fingerprint)
+                         for key, label in CHANNELS.items() if key in destinations)
     planned = ", ".join(f"{label} {destinations.get(key, '· destino sem observação')}"
                         for key, label in CHANNELS.items() if active.get(key + "_enabled"))
     alert = f'<p class="notice settings-error" role="alert">{emoji(WARNING)}{e(error)}</p>' if error else ""
@@ -511,17 +541,25 @@ def settings_view(data, token, allow_actions, job=None, *, form=None, error=None
 <input type="hidden" name="request_id" value="{secrets.token_hex(16)}">
 <input type="hidden" name="expected_revision" value="{e(form.get('expected_revision', '') if form else data.get('revision', 0))}">
 <fieldset class="stack"{"" if editable else " disabled"}>
-<fieldset><legend>Inteligência artificial</legend><label>{model_label}<select name="model" required>{"".join(options)}</select></label></fieldset>
+<fieldset><legend>Inteligência artificial</legend><label>{model_label}<select name="model" required>{"".join(options)}</select></label>
+<details><summary>Modelos adicionais</summary><label>Catálogo por provedor em JSON
+<textarea name="extra_models" maxlength="26000" spellcheck="false">{extras}</textarea></label>
+<p class="meta">Use o formato <code>{{"gemini": ["id-do-modelo"]}}</code>. Salve o catálogo antes de selecionar um modelo novo.</p></details></fieldset>
 <fieldset class="stack"><legend>Seleção de notícias</legend>
 <label>Notícias com pontuação acima de<input name="min_score" type="number" min="0" max="10000" value="{e(config.get("min_score"))}" required></label>
 <label>Máximo de notícias por edição<input name="max_posts" type="number" min="1" max="15" value="{e(config.get("max_posts"))}" required></label>
 </fieldset><fieldset class="stack"><legend>Canais e destinos</legend>
 <p class="meta">Destinos ativos · {e(planned) or "Sem informação"}</p>
-{channels}</fieldset>
+{channels}{destination_inputs}
+<label>IDs de administradores do bot<input name="telegram_admin_ids" value="{e(admin_value)}" maxlength="650"></label>
+<p class="meta">Separe os IDs por vírgula. Use “ambiente” para herdar as permissões do servidor.</p>
+</fieldset>
 {schedule_controls(config)}
+{editorial_controls(config)}
+{radar_controls(config, form)}
 {button}
 </fieldset></form></section>
-<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>{emoji("🔑")}Credenciais</h2><p class="meta">Última observação disponível do host.</p><dl class="facts">{credentials}</dl></section></div>{admin_status(data, token, allow_actions)}"""
+<section class="card min-w-0 rounded-xl! border-slate-200! shadow-sm!"><h2>{emoji("🔑")}Credenciais</h2><p class="meta">Última observação disponível do host.</p><dl class="facts">{credentials}</dl>{tests}</section></div>{admin_status(data, token, allow_actions)}"""
 
 
 def _job_edition(job):
@@ -540,7 +578,7 @@ def jobs_view(jobs, submitted):
         return feedback + '<p class="card muted">Nenhuma ação registrada.</p>'
     rows = "".join(f"""<tr><td>{e(ACTIONS.get(job.get("action"), "Ação"))}</td><td>{e(job.get("id"))}</td>
 <td>{badge(job.get("status"))}</td><td>{when(job.get("created_at"))}</td>
-<td>{e(job.get("actor") or "—")}</td><td>{_job_edition(job)}</td></tr>""" for job in jobs)
+<td>{e(job.get("actor") or "—")}</td><td>{e(job.get("error")) if job.get("error") else _job_edition(job)}</td></tr>""" for job in jobs)
     return f"""{feedback}<div class="table reading-table rounded-xl! border-slate-200! shadow-sm!" tabindex="0" role="region" aria-label="Fila de solicitações"><table><thead><tr><th scope="col">Ação</th><th scope="col">ID</th>
 <th scope="col">Estado</th><th scope="col">Solicitada em (Brasília)</th>
-<th scope="col">Autor</th><th scope="col">Edição</th></tr></thead><tbody>{rows}</tbody></table></div>"""
+<th scope="col">Autor</th><th scope="col">Resultado</th></tr></thead><tbody>{rows}</tbody></table></div>"""

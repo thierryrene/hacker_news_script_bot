@@ -162,6 +162,9 @@ def _show_settings_result(token, chat_id, message_id, job_id):
 
 def is_authorized(chat_id, user_id):
     allowed_chat = os.environ.get('TELEGRAM_CHAT_ID', '').strip()
+    configured = _state()['config'].get('telegram_admin_ids')
+    if configured is not None:
+        return str(user_id) in configured
     admin_ids = {
         item.strip()
         for item in os.environ.get('TELEGRAM_ADMIN_IDS', '').split(',')

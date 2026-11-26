@@ -221,8 +221,12 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(config['telegram_enabled'])
         self.assertFalse(config['whatsapp_enabled'])
 
+        self.backend.edition['current_destinations'] = {
+            'channels': {'telegram': '••••1234'}, 'fingerprint': 'a' * 24,
+        }
         detail = self.request('/edicao/7')['body']
-        self.assertIn('Publicar edição', detail)
+        self.assertIn('Publicar em Telegram ••••1234', detail)
+        self.assertEqual(self.fields('/edicao/7', 'publish')['fingerprint'], 'a' * 24)
         self.assertIn('Repetir entrega no Telegram', detail)
         self.assertNotIn('Repetir entrega no WhatsApp', detail)
         fields = self.fields('/edicao/7', 'retry')

@@ -16,6 +16,7 @@ def application(credentials, state='/state'):
     return create_app(backend, username=credentials['HN_DASHBOARD_USER'],
                       password=credentials['HN_DASHBOARD_PASSWORD'], secure_cookie=True,
                       allow_actions=actions, allow_settings=True, allow_preview=True,
+                      credential_socket=credentials.get('HN_CREDENTIAL_SOCKET'),
                       newsletter=Studio(f'{state}/newsletter/studio.db'))
 
 
